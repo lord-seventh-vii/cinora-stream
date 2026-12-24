@@ -3146,6 +3146,9 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  private fun youtubeIdOf(item: PlexoMediaItem?): String? =
+    item?.takeIf { it.pluginId?.contains("youtube") == true && it.id.length > 12 }?.id?.takeLast(11)
+
   private fun watchHighRes() {
     viewModelScope.launch {
       playerUiState.map { it.currentItem?.id }.distinctUntilChanged().collectLatest { id ->

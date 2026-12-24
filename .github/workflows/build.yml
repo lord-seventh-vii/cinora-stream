@@ -1,0 +1,135 @@
+name: Build Cinora APK
+
+on:
+  push:
+    branches: [ '**' ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Lets the build put its APK on this private repo's Releases page (see below).
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle with caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Ensure debug keystore exists
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      # Test APK: installs as a separate "Cinora (test)" app. Use this one for testing batches.
+      - name: Build test APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload test APK
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: Cinora-test-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          # Old test builds delete themselves after a week, so storage never fills up.
+          retention-days: 7
+
+      # Release APK: signed with Cinora's own key, kept only in this repo's Secrets
+      # (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD). Skipped until those are added.
+      - name: Prepare release signing key
+        id: key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Signing secrets not added yet: skipping the release APK."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > cinora-release.jks
+          echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=${KEY_PASSWORD:-$STORE_PASSWORD}" >> "$GITHUB_ENV"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      # Until the signing secrets exist, still check that the shrunk release build compiles.
+      - name: Check release build (no signing yet)
+        if: steps.key.outputs.ready != 'true'
+        run: gradle :app:minifyReleaseWithR8 --no-daemon
+
+      - name: Build signed release APK
+        if: steps.key.outputs.ready == 'true'
+        run: gradle assembleRelease --no-daemon
+
+      - name: Name the release APK
+        if: steps.key.outputs.ready == 'true'
+        run: |
+          VERSION=$(grep -m1 'versionName = ' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
+          mkdir -p out
+          cp app/build/outputs/apk/release/*.apk "out/Cinora-$VERSION.apk"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          # The decoding file for crash reports of this exact build (kept private).
+          mkdir -p map
+          cp app/build/outputs/mapping/release/mapping.txt "map/mapping-$VERSION-${GITHUB_SHA::7}.txt" 2>/dev/null || true
+
+      - name: Upload release APK
+        if: steps.key.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: Cinora-release-apk
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      # Every branch build also lands on this PRIVATE repo's Releases page (one entry per branch,
+      # replaced each time). Releases don't use Actions storage, so a full storage never blocks the APK.
+      # This is not the public Cinora repo.
+      - name: Put the APK on the private Releases page
+        if: steps.key.outputs.ready == 'true' && !startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="${GITHUB_REF_NAME}"
+          TAG="build-$(echo "$BRANCH" | tr '/ ' '--')"
+          gh release delete "$TAG" -R "$GITHUB_REPOSITORY" -y --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" out/*.apk $(ls map/*.txt 2>/dev/null) -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Test build: $BRANCH ($VERSION)" \
+            --notes "Built from branch $BRANCH at ${GITHUB_SHA::7}. Private test build, not published anywhere else."
+
+      # Pushing a tag like v1.0 publishes the release to the public Cinora repo, using a token
+      # saved as the CINORA_RELEASE_TOKEN secret (fine-grained, Contents: read and write on
+      # Lord-sixth-vi/Cinora only). Without it this step is skipped and the release is
+      # published by hand instead.
+      - name: Publish release to the public Cinora repo
+        if: startsWith(github.ref, 'refs/tags/v') && steps.key.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.CINORA_RELEASE_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "No CINORA_RELEASE_TOKEN secret: skipping automatic publishing."
+            exit 0
+          fi
+          TAG="$GITHUB_REF_NAME"
+          CODENAME=$(grep -m1 'CODENAME' app/build.gradle.kts | sed 's/.*\\"\(.*\)\\".*/\1/')
+          NOTES="release-notes/$TAG.md"
+          [ -f "$NOTES" ] || { echo "Cinora $VERSION $CODENAME" > /tmp/notes.md; NOTES=/tmp/notes.md; }
+          gh release create "$TAG" out/*.apk -R Lord-sixth-vi/Cinora \
+            --title "Cinora $VERSION $CODENAME" --notes-file "$NOTES"

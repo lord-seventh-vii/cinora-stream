@@ -1,0 +1,4 @@
+# Compile all of Cinora's own code ahead of time at install. Libraries (Compose, Media3, OkHttp,
+# Coil) ship their own profiles. R8 rewrites these rules to the shrunk names.
+HSPLcom/example/**->**(**)**
+Lcom/example/**;

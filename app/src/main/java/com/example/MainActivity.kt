@@ -135,11 +135,9 @@ class MainActivity : ComponentActivity() {
     // Proxy and region first, before anything connects.
     com.example.core.NetSettings.init(this)
     com.example.core.ExtrasPrefs.init(this)
-    com.example.core.EqualizerPrefs.init(this)
-    com.example.reco.Reco.init(this)
+    com.example.core.StorageGuard.init(this)
     com.example.core.Bloom.init(this)
     com.example.core.SubStyle.init(this)
-    com.example.reco.FeedPrepJob.schedule(applicationContext)
     // 1.2: a daily background check that notifies when a new version is out.
     com.example.core.UpdateNotifyJob.schedule(applicationContext)
     // 1.3: smart downloads of new subscription videos, if turned on.

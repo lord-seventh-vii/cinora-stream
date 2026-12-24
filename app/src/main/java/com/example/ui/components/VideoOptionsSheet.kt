@@ -233,15 +233,11 @@ fun VideoOptionsSheet(item: PlexoMediaItem, onDismiss: () -> Unit) {
         Divide()
         OptionRow(Icons.Rounded.ThumbDown, "Not interested", null, tint = C_SLATE) { done { actions.notInterested(item) } }
         Divide()
-        OptionRow(Icons.Rounded.Info, "Why am I seeing this?", null, tint = C_INDIGO, chevron = true) { why = true }
-        Divide()
         OptionRow(Icons.Rounded.Visibility, "Mark as watched", null, tint = C_BLUE) { done { actions.markWatched(item) } }
         if (item.creator.isNotBlank()) {
           Divide()
           OptionRow(Icons.Rounded.Block, "Block this channel", "Never show ${item.creator}", tint = C_RED, danger = true) { done { actions.blockChannel(item) } }
         }
-        Divide()
-        OptionRow(Icons.Rounded.Block, "Block this topic", "For 1 day, 1 week or forever", tint = C_RED, danger = true, chevron = true) { blockTopic = true }
       }
 
       Label("More")
@@ -260,8 +256,6 @@ fun VideoOptionsSheet(item: PlexoMediaItem, onDismiss: () -> Unit) {
     }
   }
 
-  if (why) com.example.ui.reco.WhyDialog(item, onDismiss = { why = false; onDismiss() })
-  if (blockTopic) com.example.ui.reco.BlockTopicDialog(item, onDismiss = { blockTopic = false; onDismiss() })
   if (picker) {
     PlaylistPicker(
       lists = actions.playlists(),

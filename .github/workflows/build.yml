@@ -112,24 +112,4 @@ jobs:
           gh release delete "$TAG" -R "$GITHUB_REPOSITORY" -y --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" out/*.apk $(ls map/*.txt 2>/dev/null) -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Test build: $BRANCH ($VERSION)" \
-            --notes "Built from branch $BRANCH at ${GITHUB_SHA::7}. Private test build, not published anywhere else."
-
-      # Pushing a tag like v1.0 publishes the release to the public Cinora repo, using a token
-      # saved as the CINORA_RELEASE_TOKEN secret (fine-grained, Contents: read and write on
-      # Lord-sixth-vi/Cinora only). Without it this step is skipped and the release is
-      # published by hand instead.
-      - name: Publish release to the public Cinora repo
-        if: startsWith(github.ref, 'refs/tags/v') && steps.key.outputs.ready == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.CINORA_RELEASE_TOKEN }}
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "No CINORA_RELEASE_TOKEN secret: skipping automatic publishing."
-            exit 0
-          fi
-          TAG="$GITHUB_REF_NAME"
-          CODENAME=$(grep -m1 'CODENAME' app/build.gradle.kts | sed 's/.*\\"\(.*\)\\".*/\1/')
-          NOTES="release-notes/$TAG.md"
-          [ -f "$NOTES" ] || { echo "Cinora $VERSION $CODENAME" > /tmp/notes.md; NOTES=/tmp/notes.md; }
-          gh release create "$TAG" out/*.apk -R Lord-sixth-vi/Cinora \
-            --title "Cinora $VERSION $CODENAME" --notes-file "$NOTES"
+            --notes "Built from branch $BRANCH at ${GITHUB_SHA::7}."

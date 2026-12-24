@@ -10,14 +10,14 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    // Cinora's permanent app ID. Never change it after release, or phones can't take updates.
-    applicationId = "app.cinora"
+    // Cinora Stream fork app ID so it installs cleanly alongside Cinora.
+    applicationId = "app.cinora.stream"
     minSdk = 24
     targetSdk = 36
     // Version: versionCode = major * 10000 + minor * 100 + patch. Raise both for every release.
-    versionCode = 10301
-    versionName = "1.3"
-    buildConfigField("String", "CODENAME", "\"Dopamine\"")
+    versionCode = 10001
+    versionName = "1.0"
+    buildConfigField("String", "CODENAME", "\"Hyperstream\"")
     // Which commit this build came from, so crash reports can be matched with their decoding file.
     buildConfigField("String", "GIT_SHA", "\"${(System.getenv("GITHUB_SHA") ?: "local").take(7)}\"")
 
@@ -48,11 +48,6 @@ android {
 
   packaging {
     jniLibs {
-      // Clean board's model runner only for 64-bit phones (keeps the app small);
-      // 32-bit phones use the simpler motion-based Clean board instead.
-      excludes += "lib/armeabi-v7a/libtensorflowlite_jni.so"
-      excludes += "lib/x86/libtensorflowlite_jni.so"
-      excludes += "lib/x86_64/libtensorflowlite_jni.so"
       // Store native code compressed so the APK file stays small.
       useLegacyPackaging = true
     }
@@ -113,12 +108,6 @@ dependencies {
   // implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
-  // Smart pause (Experimental Lab): the front camera, frames only, nothing recorded.
-  implementation(libs.androidx.camera.camera2)
-  implementation(libs.androidx.camera.core)
-  implementation(libs.androidx.camera.lifecycle)
-  // Face and eyes on the phone, through Google Play services (small; the model downloads once).
-  implementation("com.google.android.gms:play-services-mlkit-face-detection:17.1.0")
   // implementation(libs.androidx.camera.view)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
@@ -166,8 +155,6 @@ dependencies {
   // Applies the baseline profile (src/main/baseline-prof.txt) when the APK is installed, so the
   // app's code is compiled ahead of time instead of running slowly until Android gets round to it.
   implementation("androidx.profileinstaller:profileinstaller:1.4.1")
-  // Study mode's Clean board: runs the small person-finding model (downloaded on first use, not bundled).
-  implementation("org.tensorflow:tensorflow-lite:2.16.1")
   implementation(libs.okhttp)
   implementation(libs.quickjs.android)
   // implementation(libs.play.services.location)

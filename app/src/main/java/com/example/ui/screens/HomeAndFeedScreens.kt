@@ -158,8 +158,7 @@ fun HomeFeedScreen(
   val minutesOn by com.example.core.Bloom.tenMinutes.collectAsState()
   // "I've got … minutes": only videos that fit in the time you have (0 = any length).
   val minutes by com.example.ui.HomePicks.minutes.collectAsState()
-  val moodNow by com.example.reco.Reco.mood.collectAsState()
-  val picksOn = searchQuery.isBlank() && selectedChip == null && (moodNow != null || (minutesOn && minutes > 0))
+  val picksOn = searchQuery.isBlank() && selectedChip == null && minutesOn && minutes > 0
   val filteredItems =
     remember(baseItems, filter, minutes, minutesOn, searchQuery) {
       // Never the same video twice (repeated items would crash the list).
@@ -194,10 +193,8 @@ fun HomeFeedScreen(
     }
   }
 
-  val recoOn by com.example.reco.Reco.enabled.collectAsState()
-  val onlyMineSwitch by com.example.core.Bloom.onlyMyTopics.collectAsState()
-  val recoProfile by com.example.reco.Reco.profile.collectAsState()
-  val onlyNoTopics = onlyMineSwitch && recoOn && !com.example.reco.Reco.hasInterests(recoProfile)
+  val activeSources = remember(feedSources, hiddenSources) { feedSources.filter { it.manifest.id !in hiddenSources } }
+  val allSelected = hiddenSources.isEmpty() || activeSources.size == feedSources.size
   PullToRefreshBox(
     isRefreshing = isRefreshing,
     onRefresh = onRefreshFeed,
@@ -209,6 +206,35 @@ fun HomeFeedScreen(
       contentPadding = PaddingValues(top = 8.dp + topContentPadding, bottom = bottomContentPadding),
       verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+      // Source switcher chips: shows All + each enabled site; tapping filters the feed right away.
+      if (searchQuery.isBlank() && feedSources.isNotEmpty()) {
+        item(key = "home_source_chips", contentType = "source_bar") {
+          LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            if (feedSources.size > 1) {
+              item(key = "src_all") {
+                TopicChip("All sources", allSelected) {
+                  // Show every enabled source again.
+                  hiddenSources.forEach { onToggleSource(it) }
+                }
+              }
+            }
+            items(feedSources, key = { "src_${it.manifest.id}" }) { plugin ->
+              val isOn = plugin.manifest.id !in hiddenSources
+              val label = if (plugin.manifest.isAdult) "${plugin.manifest.name} · 18+" else plugin.manifest.name
+              TopicChip(label, isOn && (!allSelected || feedSources.size == 1)) {
+                onToggleSource(plugin.manifest.id)
+              }
+            }
+            item(key = "src_manage") {
+              TopicChip("Sources", false) { onOpenPluginsTab() }
+            }
+          }
+        }
+      }
       if (searchQuery.isBlank() && homeChips.isNotEmpty()) {
         item(key = "home_chips", contentType = "chip_bar") {
           LazyRow(
@@ -222,32 +248,6 @@ fun HomeFeedScreen(
               TopicChip(chip.label, selectedChip == chip.label) { onSelectChip(chip.label) }
             }
           }
-        }
-      }
-      if (searchQuery.isBlank() && !chipActive && !picksOn) item(key = "home_binge", contentType = "binge_row") { com.example.ui.binge.BingeHomeRow(onPlayQueue) }
-      if (searchQuery.isBlank() && recoOn && !chipActive) item(key = "home_moods", contentType = "mood_bar") { com.example.ui.reco.MoodChips() }
-      // "Only my topics" is on but no topic has been added: say so (Home shows nothing else).
-      if (searchQuery.isBlank() && !chipActive && onlyNoTopics) {
-        item(key = "home_only_no_topics", contentType = "notice") {
-          Text(
-            "\"Only my topics\" is on, but you haven't added a topic yet. Add one in Settings → Recommendations to see videos here.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.onSurface,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()
-              .clip(RoundedCornerShape(16.dp)).background(colors.primary.copy(alpha = 0.10f)).padding(16.dp)
-          )
-        }
-      }
-      // A topic you chose found nothing: say so, instead of quietly showing other videos.
-      if (searchQuery.isBlank() && !chipActive && emptyTopics.isNotEmpty()) {
-        item(key = "home_empty_topics", contentType = "notice") {
-          Text(
-            "No videos found for " + emptyTopics.joinToString(", ") { "\"$it\"" } + " yet. Try another spelling or a broader word in Settings → Recommendations.",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
-              .clip(RoundedCornerShape(14.dp)).background(colors.onSurface.copy(alpha = 0.06f)).padding(12.dp)
-          )
         }
       }
       if (searchQuery.isBlank() && minutesOn) {
@@ -457,7 +457,7 @@ fun HomeFeedScreen(
               onRemove = null
             )
           }
-          if (searchQuery.isBlank()) com.example.ui.reco.SwipeFeedback(item) { card() } else card()
+          card()
         }
         if (filteredItems.isNotEmpty()) {
           item(key = "home_loading_more", contentType = "loading_more") {

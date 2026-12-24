@@ -261,15 +261,6 @@ fun VideoPlayerOverlay(
   lockPortrait: Boolean = false,
   ambienceScene: String = "None",
   ambienceSettings: com.example.ui.ambience.AmbienceSettings = com.example.ui.ambience.AmbienceSettings(),
-  togetherEnabled: Boolean = false,
-  togetherActive: Boolean = false,
-  togetherRoom: com.example.together.TogetherRoom? = null,
-  onTogetherChat: (String) -> Unit = {},
-  onTogetherReact: (String) -> Unit = {},
-  onOpenTogether: () -> Unit = {},
-  togetherActions: TogetherActions? = null,
-  togetherTalking: String? = null,
-  onOpenMusicModes: () -> Unit = {},
   onToggleFavorite: () -> Unit,
   onToggleSubscribe: () -> Unit,
   onCreatePlaylist: (String) -> Unit,
@@ -458,48 +449,12 @@ fun VideoPlayerOverlay(
   var hudIsBrightness by remember { mutableStateOf(true) }
   var showChapters by remember { mutableStateOf(false) }
   var showCaptions by remember { mutableStateOf(false) }
-  // ---- Study mode (Experimental Lab) ----
-  val studyOn by com.example.study.StudyPrefs.enabled.collectAsState()
-  val cleanBoardOn by com.example.study.StudyPrefs.cleanBoard.collectAsState()
-  val boardLook by com.example.study.StudyPrefs.boardLook.collectAsState()
-  val boardCatcherOn by com.example.study.StudyPrefs.boardCatcher.collectAsState()
-  var focusShowAll by remember(item.id) { mutableStateOf(false) }
-  val studyFocusNow = studyOn && studyFocus && !focusShowAll
+  val studyFocusNow = false
   // Kids lock: no comments.
   val kidsNoComments by com.example.core.Bloom.kidsLock.collectAsState()
   LaunchedEffect(kidsNoComments) { if (kidsNoComments && selectedDetailTab == 1) selectedDetailTab = 0 }
   var showNoteDialog by remember { mutableStateOf(false) }
   var noteAtMs by remember { mutableStateOf(0L) }
-  var studyMenu by remember { mutableStateOf(false) }
-  var dualSubsOn by remember { mutableStateOf(true) }
-  val studyFeat by com.example.study.StudyFeatures.on.collectAsState()
-  fun sf(key: String) = studyOn && (studyFeat[key] ?: false)
-  val pomoEnd by com.example.study.StudyPomodoro.endMs.collectAsState()
-  val pomoPhase by com.example.study.StudyPomodoro.phase.collectAsState()
-  // Clean board engine: works only while switched on and the video plays, about 4 frames a second.
-  val cleanBoardEngine = remember { com.example.study.CleanBoardEngine(context.applicationContext) }
-  androidx.compose.runtime.DisposableEffect(Unit) { onDispose { cleanBoardEngine.close() } }
-  LaunchedEffect(item.id) { cleanBoardEngine.reset(); cleanBoardEngine.videoId = item.id; cleanBoardEngine.videoTitle = item.title }
-  val latestPlaying by rememberUpdatedState(playerState.isPlaying)
-  val latestVw by rememberUpdatedState(playerState.videoWidth)
-  val latestVh by rememberUpdatedState(playerState.videoHeight)
-  val latestCatcher by rememberUpdatedState(boardCatcherOn)
-  LaunchedEffect(studyOn, cleanBoardOn, playerViewRef, inPipMode) {
-    if (!studyOn || !cleanBoardOn || inPipMode) return@LaunchedEffect
-    if (com.example.study.CleanBoardModel.state.value !is com.example.study.CleanBoardModel.State.Ready) {
-      com.example.study.CleanBoardModel.ensure(context.applicationContext)
-    }
-    cleanBoardEngine.run(
-      view = { playerViewRef?.videoSurfaceView as? android.view.TextureView },
-      videoW = { latestVw },
-      videoH = { latestVh },
-      active = { latestPlaying },
-      catcherOn = { latestCatcher }
-    )
-  }
-  val boardsSaved by cleanBoardEngine.saved.collectAsState()
-  LaunchedEffect(boardsSaved) { if (boardsSaved > 0) { hudIsBrightness = false; hudLabel = "Board caught 📸" } }
-  LaunchedEffect(studyFocusNow) { if (studyFocusNow) selectedDetailTab = 3 else if (selectedDetailTab == 3) selectedDetailTab = 0 }
   val audioOnly by com.example.player.AudioOnly.on.collectAsState()
   val audioPower by com.example.core.ExtrasPrefs.audioOnlyPower.collectAsState()
   // Chapters are always on now (no longer a Superpower).
@@ -668,7 +623,6 @@ fun VideoPlayerOverlay(
   if (showLyrics) {
     LyricsSheet(item = item, positionMs = playerState.positionMs, onSeek = onSeekTo, onDismiss = { showLyrics = false })
   }
-  if (showEqualizer) EqualizerSheet(onDismiss = { showEqualizer = false })
   if (showCast) {
     CastSheet(
       item = item,
@@ -1055,7 +1009,7 @@ fun VideoPlayerOverlay(
         blurDp = ambienceSettings.blur,
         opacity = ambienceSettings.opacity,
         paused = (ambienceSettings.pauseOnSaver && saving) || !appVisible,
-        level = { com.example.player.MusicFx.level },
+        level = { 0f },
         customUri = ambienceSettings.customUri,
         customIsPhoto = ambienceSettings.customIsPhoto
       )
@@ -1066,10 +1020,6 @@ fun VideoPlayerOverlay(
           Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.30f), 0.35f to Color.Black.copy(alpha = 0.42f), 1f to Color.Black.copy(alpha = 0.55f))
         )
       )
-    }
-
-    if (togetherRoom != null && !inPipMode && !isFullscreen) {
-      TogetherAmbience(mode = togetherRoom.mode, modifier = Modifier.fillMaxSize())
     }
 
     // The page darkens to black while the video grows over it.
@@ -1462,19 +1412,6 @@ fun VideoPlayerOverlay(
           com.example.ui.components.GlassSubtitles(player = player, style = subStyle, fullscreen = isFullscreen, modifier = Modifier.fillMaxSize())
         }
 
-        // Clean board (Study mode): the remembered board over the teacher, drawn by the GPU.
-        if (studyOn && cleanBoardOn && !inPipMode && !hdrSurface) {
-          val boardFrame by cleanBoardEngine.frame.collectAsState()
-          com.example.ui.study.CleanBoardLayer(
-            frame = boardFrame,
-            look = boardLook,
-            videoWidth = playerState.videoWidth,
-            videoHeight = playerState.videoHeight,
-            scaleX = stretchX.value,
-            scaleY = stretchY.value
-          )
-        }
-
         // Ambient fill: the black bars show a soft, blurred copy of the picture (full screen only).
         if (isFullscreen && !inPipMode) {
           AmbientBarFill(
@@ -1532,17 +1469,17 @@ fun VideoPlayerOverlay(
           )
         }
 
-        // Dual subtitles: two languages at once (Study mode lectures, or any video with the 1.1 switch).
+        // Dual subtitles: two languages at once.
         val bloomDual by com.example.core.Bloom.dualSubs.collectAsState()
         val dualTop by com.example.core.Bloom.firstLang.collectAsState()
         val dualBottom by com.example.core.Bloom.secondLang.collectAsState()
-        if (((isStudyLecture && sf("dualsubs") && dualSubsOn) || bloomDual) && !quietOn && !inPipMode && item.subtitles.isNotEmpty()) {
-          com.example.ui.study.DualSubtitles(
+        if (bloomDual && !quietOn && !inPipMode && item.subtitles.isNotEmpty()) {
+          com.example.ui.components.DualSubtitles(
             item = item,
             positionMs = playerState.positionMs,
             fullscreen = isFullscreen,
-            top = if (bloomDual) dualTop else "hi",
-            bottom = if (bloomDual) dualBottom else "en",
+            top = dualTop,
+            bottom = dualBottom,
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = if (isFullscreen) 64.dp else 20.dp)
           )
         }
@@ -1718,13 +1655,6 @@ fun VideoPlayerOverlay(
                 style = MaterialTheme.typography.labelMedium
               )
             }
-          }
-
-          if (togetherRoom != null && !inPipMode) {
-            TogetherChatOverlay(
-              room = togetherRoom,
-              modifier = Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 16.dp)
-            )
           }
 
           // Seek card: a preview of the video with the time you are seeking to.
@@ -2061,54 +1991,6 @@ fun VideoPlayerOverlay(
                       )
                     }
                   }
-                  if (studyOn) {
-                    // 🎓 Every study tool in one button.
-                    Box {
-                      IconButton(onClick = { studyMenu = true }, modifier = topBtn) {
-                        val left = (pomoEnd - System.currentTimeMillis()).coerceAtLeast(0L)
-                        if (pomoEnd > 0 && left > 0) Text((if (pomoPhase == "break") "☕" else "🎓") + "${left / 60_000 + 1}", fontSize = 12.sp, color = Color.White)
-                        else Text("🎓", fontSize = 18.sp)
-                      }
-                      androidx.compose.material3.DropdownMenu(
-                        expanded = studyMenu,
-                        onDismissRequest = { studyMenu = false },
-                        shape = RoundedCornerShape(18.dp),
-                        containerColor = colors.surfaceContainerHigh
-                      ) {
-                        @Composable
-                        fun entry(label: String, onClick: () -> Unit) =
-                          androidx.compose.material3.DropdownMenuItem(text = { Text(label) }, onClick = { studyMenu = false; onClick() })
-                        if (sf("tsnotes")) entry("✍️ Note at ${formatDurationMs(playerState.positionMs)}") { noteAtMs = playerState.positionMs; showNoteDialog = true }
-                        if (sf("doubt")) entry("❓ Mark a doubt here") {
-                          onMarkDoubt(playerState.positionMs); hudIsBrightness = false; hudLabel = "Doubt marked at ${formatDurationMs(playerState.positionMs)}"
-                        }
-                        if (sf("splitnotes")) entry("📝 Notes under the video") { selectedDetailTab = 3 }
-                        if (sf("explain")) entry("🔁 Explain it differently") { onExplainDifferently() }
-                        if (sf("pomodoro")) {
-                          if (pomoEnd > System.currentTimeMillis()) entry("⏹️ Stop the timer") { com.example.study.StudyPomodoro.stop() }
-                          else {
-                            entry("⏱️ Pomodoro: 25 min study") { com.example.study.StudyPomodoro.start("study", 25); hudIsBrightness = false; hudLabel = "25 minutes of study. Focus!" }
-                            entry("⏱️ Long block: 50 min study") { com.example.study.StudyPomodoro.start("study", 50); hudIsBrightness = false; hudLabel = "50 minutes of study" }
-                          }
-                        }
-                        if (sf("dualsubs") && isStudyLecture && item.subtitles.isNotEmpty()) entry(if (dualSubsOn) "🔤 Hide Hindi + English subtitles" else "🔤 Show Hindi + English subtitles") { dualSubsOn = !dualSubsOn }
-                        if (cleanBoardOn && !inPipMode) {
-                          entry("🪄 Board look: " + when (boardLook) { "ghost" -> "ghost teacher"; "invisible" -> "invisible teacher"; else -> "board peek" }) {
-                            val next = when (boardLook) { "ghost" -> "invisible"; "invisible" -> "peek"; else -> "ghost" }
-                            com.example.study.StudyPrefs.setBoardLook(next)
-                            hudIsBrightness = false
-                            hudLabel = when (next) { "ghost" -> "Clean board: ghost teacher"; "invisible" -> "Clean board: invisible teacher"; else -> "Clean board: board peek" }
-                          }
-                          entry("📸 Save this board") {
-                            val ok = cleanBoardEngine.catchNow()
-                            hudIsBrightness = false
-                            hudLabel = if (ok) "Board saved 📸" else "Clean board is still warming up"
-                          }
-                        }
-                        if (studyFocus) entry(if (focusShowAll) "🎯 Back to Focus mode" else "👀 Show comments and more") { focusShowAll = !focusShowAll }
-                      }
-                    }
-                  }
                   if ("quiet" in playerButtons) {
                     IconButton(
                       onClick = { com.example.core.ExtrasPrefs.setQuietMode(!quietOn) },
@@ -2421,11 +2303,6 @@ fun VideoPlayerOverlay(
           verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
           // Reference Watch Header: Title, @Creator metadata + ...more, Unified Subscribe + Action Row, Comments Box
-          if (togetherRoom != null) {
-            item(key = "together_bar") {
-              if (togetherActions != null) TogetherBar(room = togetherRoom, talking = togetherTalking, isPlaying = playerState.isPlaying, actions = togetherActions, onOpenRoom = onOpenTogether)
-            }
-          }
           item(key = "watch_header") {
             Column(
               modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -2723,23 +2600,6 @@ fun VideoPlayerOverlay(
                   }
                 }
 
-                // Binge Buddy: keep this series in order, with the next episodes downloaded.
-                if (!item.isLocalFile && onAddToBinge != null) {
-                  item(key = "act_binge") {
-                    AssistChip(
-                      onClick = onAddToBinge,
-                      shape = RoundedCornerShape(50),
-                      colors = pillColors,
-                      border = pillBorder,
-                      leadingIcon = {
-                        Icon(Icons.Filled.VideoLibrary, contentDescription = null, modifier = Modifier.size(17.dp))
-                      },
-                      label = { Text("Binge Buddy") },
-                      modifier = Modifier.height(36.dp).testTag("video_binge_button")
-                    )
-                  }
-                }
-
                 item(key = "act_share") {
                   AssistChip(
                     onClick = {
@@ -2764,27 +2624,6 @@ fun VideoPlayerOverlay(
                   )
                 }
 
-                if (togetherEnabled) {
-                  item(key = "act_together") {
-                    AssistChip(
-                      onClick = onOpenTogether,
-                      shape = RoundedCornerShape(50),
-                      colors = pillColors,
-                      border = pillBorder,
-                      leadingIcon = {
-                        Icon(
-                          Icons.Filled.Groups,
-                          contentDescription = null,
-                          tint = if (togetherActive) FlowCyan else colors.onSurface,
-                          modifier = Modifier.size(17.dp)
-                        )
-                      },
-                      label = { Text(if (togetherActive) "In a room" else "Together") },
-                      modifier = Modifier.height(36.dp)
-                    )
-                  }
-                }
-
                 if (lyricsOn && "lyrics" in playerButtons && com.example.core.Features.LYRICS) item(key = "act_lyrics") {
                   AssistChip(
                     onClick = { showLyrics = true },
@@ -2793,28 +2632,6 @@ fun VideoPlayerOverlay(
                     border = pillBorder,
                     leadingIcon = { Icon(Icons.Filled.Subject, contentDescription = null, modifier = Modifier.size(17.dp)) },
                     label = { Text("Lyrics") },
-                    modifier = Modifier.height(36.dp)
-                  )
-                }
-                if ("equalizer" in playerButtons && com.example.core.Features.EQUALIZER) item(key = "act_equalizer") {
-                  AssistChip(
-                    onClick = { showEqualizer = true },
-                    shape = RoundedCornerShape(50),
-                    colors = pillColors,
-                    border = pillBorder,
-                    leadingIcon = { Icon(Icons.Filled.Equalizer, contentDescription = null, modifier = Modifier.size(17.dp)) },
-                    label = { Text("Equalizer") },
-                    modifier = Modifier.height(36.dp)
-                  )
-                }
-                if (showMusicModes) item(key = "act_music_modes") {
-                  AssistChip(
-                    onClick = onOpenMusicModes,
-                    shape = RoundedCornerShape(50),
-                    colors = pillColors,
-                    border = pillBorder,
-                    leadingIcon = { Icon(Icons.Filled.GraphicEq, contentDescription = null, modifier = Modifier.size(17.dp)) },
-                    label = { Text("Music modes") },
                     modifier = Modifier.height(36.dp)
                   )
                 }
@@ -2906,20 +2723,7 @@ fun VideoPlayerOverlay(
                 }
               }
 
-              // Focus mode (Study mode): no comments, no recommendations, just the lecture and your notes.
-              if (studyFocusNow) {
-                Row(
-                  Modifier.fillMaxWidth().padding(horizontal = 14.dp).clip(RoundedCornerShape(16.dp)).background(pillBgColor).padding(horizontal = 14.dp, vertical = 10.dp),
-                  verticalAlignment = Alignment.CenterVertically
-                ) {
-                  Column(Modifier.weight(1f)) {
-                    Text("🎯 Focus mode", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = colors.onSurface)
-                    Text("Recommendations and comments are hidden. Your notes are below.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                  }
-                  androidx.compose.material3.TextButton(onClick = { focusShowAll = true }) { Text("Show all") }
-                }
-              }
-              if (!studyFocusNow && !kidsNoComments) {
+              if (!kidsNoComments) {
               // Sleek Rounded Comments Preview Card Directly Above Related Videos (Matching Reference UI)
               val topComment = playerState.activeComments.firstOrNull()
               Box(
@@ -3699,19 +3503,6 @@ fun VideoPlayerOverlay(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Download")
                   }
-                }
-              }
-
-              // Smart pause quick switch (once it has been set up in the Experimental Lab).
-              val smartAgreed by com.example.player.SmartPause.agreed.collectAsState()
-              if (smartAgreed) {
-                val smartOn by com.example.player.SmartPause.enabled.collectAsState()
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                  Column(Modifier.weight(1f)) {
-                    Text("Smart pause", style = MaterialTheme.typography.titleSmall)
-                    Text("Pauses when you look away", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                  }
-                  Switch(checked = smartOn, onCheckedChange = { com.example.player.SmartPause.setEnabled(it) })
                 }
               }
             }

@@ -321,7 +321,7 @@ private fun PrivacyPage() {
   val blocks =
     listOf(
       "No tracking. No telemetry. Private by design." to
-        "${AppInfo.NAME} has no analytics, no ads, no Firebase and no Google Play Services. It doesn't ask for your location, contacts or camera; the microphone is asked for only if you use the walkie-talkie in a Together room.",
+        "${AppInfo.NAME} has no analytics, no ads, no Firebase and no Google Play Services. It doesn't ask for your location, contacts, camera or microphone.",
       "Kept on your phone" to
         "Your settings, watch position, search history and crash logs are stored only on this phone. Uninstalling the app deletes them.",
       "YouTube" to

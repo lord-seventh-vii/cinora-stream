@@ -114,24 +114,7 @@ class PlaybackService : MediaSessionService() {
         )
         .build()
 
-    // Music modes: all sound passes through one extra processing step before it reaches the speaker.
-    val renderersFactory =
-      object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
-        override fun buildAudioSink(
-          context: android.content.Context,
-          enableFloatOutput: Boolean,
-          enableAudioTrackPlaybackParams: Boolean
-        ): androidx.media3.exoplayer.audio.AudioSink =
-          androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-            .setAudioProcessors(arrayOf<androidx.media3.common.audio.AudioProcessor>(MusicFxProcessor()))
-            .build()
-      }
-
-    // Off unless switched on in Settings: with it off, playback is exactly as it was before Music modes.
-    val soundEngineOn =
-      getSharedPreferences("plexo_feed", android.content.Context.MODE_PRIVATE).getBoolean("music_fx_engine", false)
     val player =
-      // The custom sound engine broke playback, so the player always uses the standard sound path.
       // Decoder fallback: if the phone's chip can't open a very large format (4K/8K), try the next decoder.
       ExoPlayer.Builder(this, androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true))
         .setMediaSourceFactory(plexoMediaSourceFactory)
@@ -163,15 +146,6 @@ class PlaybackService : MediaSessionService() {
         }
     exoPlayer = player
     Anime4K.init(this)
-    // Music modes through the phone's own sound effects (safe: they sit after the player).
-    SystemSoundFx.attach(player)
-    player.addListener(
-      object : androidx.media3.common.Player.Listener {
-        override fun onAudioSessionIdChanged(audioSessionId: Int) {
-          SystemSoundFx.attach(player)
-        }
-      }
-    )
 
     val launchIntent =
       Intent(this, MainActivity::class.java).apply {
@@ -300,7 +274,6 @@ class PlaybackService : MediaSessionService() {
     lockJob?.cancel()
     pressHandler.removeCallbacks(pressDone)
     exoPlayer = null
-    SystemSoundFx.detach()
     mediaSession?.run {
       player.release()
       release()

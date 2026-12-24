@@ -110,7 +110,6 @@ fun HeroHome(
   scrollToTop: Int = 0,
   modifier: Modifier = Modifier
 ) {
-  val recoOn by com.example.reco.Reco.enabled.collectAsState()
   val colors = MaterialTheme.colorScheme
   // Hero = your Google subscriptions' newest videos first (when signed in), then the personalised feed.
   val heroItems =
@@ -189,10 +188,6 @@ fun HeroHome(
           }
         }
 
-        if (recoOn) item(key = "moods") { com.example.ui.reco.MoodChips() }
-
-        item(key = "binge_row") { com.example.ui.binge.BingeHomeRow(onPlayQueue) }
-
         if (continueWatching.isNotEmpty() && com.example.core.Bloom.finishRow.value) {
           item(key = "continue") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -211,7 +206,7 @@ fun HeroHome(
 
         itemsIndexed(rows, key = { i, r -> "row_${i}_${r.first().id}" }) { i, row ->
           Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            val title = remember(row) { com.example.reco.Reco.rowTitle(row) } ?: ROW_TITLES[i % ROW_TITLES.size]
+            val title = ROW_TITLES[i % ROW_TITLES.size]
             SectionTitle(title)
             LazyRow(
               contentPadding = PaddingValues(horizontal = 16.dp),

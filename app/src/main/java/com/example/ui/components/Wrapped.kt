@@ -65,7 +65,7 @@ fun wrappedStats(history: List<WatchHistoryEntity>, year: Int = Calendar.getInst
   val busiest = months.maxByOrNull { it.value }?.key?.let { m ->
     java.text.DateFormatSymbols.getInstance().months.getOrNull(m)
   }
-  val topics = com.example.reco.Reco.tasteTopics().filter { it.third > 0 }.take(4).map { it.second }
+  val topics = emptyList<String>()
   return WrappedStats(
     year, mine.size, (watchedMs / 3_600_000L).toInt(), channels, topics,
     if (mine.isEmpty()) 0 else night * 100 / mine.size, busiest,

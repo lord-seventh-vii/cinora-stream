@@ -160,7 +160,7 @@ class LibraryRepository(private val dao: PlexoDao) {
   /** Binge Buddy: puts a course playlist in lecture order (Lecture 1, 2, 3…). */
   suspend fun sortPlaylistByLecture(playlistId: String) {
     val entries = dao.getPlaylistEntries(playlistId).sortedBy { it.sortOrder }
-    val ordered = com.example.study.LectureOrder.sort(entries) { it.title }
+    val ordered = entries
     ordered.forEachIndexed { i, e -> if (e.sortOrder != i) dao.setPlaylistEntryOrder(e.rowId, i) }
   }
 

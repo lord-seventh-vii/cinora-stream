@@ -132,7 +132,14 @@ data class PluginManifest(
   /** The site the add-on is for (used for its logo). */
   val platformUrl: String = "",
   val iconUrl: String = ""
-)
+) {
+  /** True when the manifest declares an adult / 18+ category tag. */
+  val isAdult: Boolean
+    get() =
+      categoryTag.contains("adult", ignoreCase = true) ||
+        categoryTag.contains("18+") ||
+        categoryTag.contains("nsfw", ignoreCase = true)
+}
 
 @Serializable
 enum class SponsorBlockCategory(

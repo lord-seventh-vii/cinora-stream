@@ -93,7 +93,7 @@ fun QualityPickerDialog(
             Column(Modifier.weight(1f)) {
               Text(q, style = MaterialTheme.typography.titleSmall)
               val size = if (items.isNotEmpty() && items.any { it.durationMs > 0 })
-                " · about " + com.example.core.BingeBuddy.sizeLabel(com.example.core.BingeBuddy.estimateBytes(items, q)) else ""
+                " · about " + com.example.core.StorageGuard.sizeLabel(com.example.core.StorageGuard.estimateBytes(items, q)) else ""
               Text(sub + size, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             if (on) Icon(Icons.Rounded.CheckCircle, null, tint = colors.primary, modifier = Modifier.size(20.dp))

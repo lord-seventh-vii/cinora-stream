@@ -152,7 +152,6 @@ fun SettingsScreen(
   togetherEnabled: Boolean,
   ambienceChoice: String = "None",
   onOpenAmbience: () -> Unit = {},
-  togetherRoom: com.example.together.TogetherRoom? = null,
   onOpenTogether: () -> Unit = {},
   anime4k: Boolean = true,
   onSetAnime4k: (Boolean) -> Unit = {},
@@ -215,6 +214,11 @@ fun SettingsScreen(
   onImportTaste: () -> Unit = {},
   /** Opens Settings → About on a page: "main", "news" or "privacy". */
   onOpenAboutPage: (String) -> Unit = { onOpenAbout() },
+  installedSources: List<com.example.plugins.InstalledPlugin> = emptyList(),
+  onToggleSourceEnabled: (String, Boolean) -> Unit = { _, _ -> },
+  adultSourcesEnabled: Boolean = false,
+  onSetAdultSourcesEnabled: (Boolean) -> Unit = {},
+  onOpenSourcesManager: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val F = com.example.core.Features
@@ -239,8 +243,6 @@ fun SettingsScreen(
   val ryd by X.returnDislikes.collectAsState()
   val deArrow by X.deArrow.collectAsState()
   val lyrics by X.lyrics.collectAsState()
-  val eq by X.equalizer.collectAsState()
-  val eqPreset by com.example.core.EqualizerPrefs.preset.collectAsState()
   val breaks by X.breakReminder.collectAsState()
   val breakMins by X.breakMinutes.collectAsState()
   val bedtime by X.bedtimeReminder.collectAsState()
@@ -259,17 +261,14 @@ fun SettingsScreen(
     "KIDS".takeIf { com.example.core.Bloom.kidsLock.collectAsState().value }
   ).joinToString(" · ").ifEmpty { null }
   val homeLayoutNow = when (com.example.core.Bloom.homeLayout.collectAsState().value) { "compact" -> "List"; "grid" -> "Grid"; else -> "Big cards" }
-  val recoEnabled by com.example.reco.Reco.enabled.collectAsState()
-  val recoPaused by com.example.reco.Reco.paused.collectAsState()
   val proxy by com.example.core.NetSettings.proxy.collectAsState()
   val region by com.example.core.NetSettings.region.collectAsState()
-  var showEq by remember { mutableStateOf(false) }
   var showProxy by remember { mutableStateOf(false) }
 
-  if (showEq) EqualizerSheet(onDismiss = { showEq = false })
   if (showProxy) ProxyDialog(proxy, onDismiss = { showProxy = false })
 
   val powersOn = listOf(quiet, breaks, bedtime).count { it }
+  val activeSourceCount = installedSources.count { it.enabled && (adultSourcesEnabled || !it.manifest.isAdult) }
   val regionLabel = com.example.core.NetSettings.regions.firstOrNull { it.second == region }?.first ?: "${region.language}-${region.country}"
 
   fun open(p: String, key: String? = null) {
@@ -342,9 +341,9 @@ fun SettingsScreen(
               }
             }
             item(key = "s_you") {
-              HubGroup("You", listOf<HubItem?>(
+              HubGroup("Sources and account", listOf<HubItem?>(
+                { HubRow(Icons.Rounded.Extension, blue, "Sites and sources", "Toggle YouTube or any added site; drives Home and search immediately", "$activeSourceCount ON") { open("addons") } },
                 { HubRow(Icons.Rounded.AccountCircle, red, "YouTube account", if (googleSignedIn) "Signed in: your feed, subscriptions and playlists" else "Not signed in. Everything works without it", if (googleSignedIn) "SIGNED IN" else "SIGN IN") { open("account") } },
-                { HubRow(Icons.Rounded.AutoAwesome, purple, "Recommendations", "Topics, your taste, profiles, reset and pause", if (!recoEnabled) "OFF" else if (recoPaused) "PAUSED" else com.example.reco.Reco.profile.value.emoji + " " + com.example.reco.Reco.profile.value.name.uppercase()) { open("recommendations") } },
                 { HubRow(Icons.Rounded.Language, orange, "Language and region", "Country and language of YouTube's feed and search", regionLabel.substringBefore(" (").uppercase()) { open("language") } }
               ))
             }
@@ -359,20 +358,18 @@ fun SettingsScreen(
             item(key = "s_watch") {
               HubGroup("Watching", listOf<HubItem?>(
                 { HubRow(Icons.Rounded.PlayCircle, blue, "Player and gestures", "Controls, buttons, autoplay and mini player", null) { open("player") } },
-                { HubRow(Icons.Rounded.GraphicEq, blue, "Video and sound", "Quality, instant start, HDR, Dolby and equaliser", if (eq) eqPreset.uppercase() else "AUTO") { open("quality") } },
+                { HubRow(Icons.Rounded.GraphicEq, blue, "Video and sound", "Quality, instant start, HDR and Dolby", "AUTO") { open("quality") } },
                 { HubRow(Icons.Rounded.MusicNote, pink, "Subtitles and lyrics", "Subtitle style, dual subtitles, captions and lyrics", null) { open("lyrics") } },
-                if (F.SHORTS) ({ HubRow(Icons.Rounded.Bolt, orange, "Shorts", "Shorts tab, background play, preloading and swipe actions", null) { open("shorts") } }) else null,
-                if (F.TOGETHER) ({ HubRow(Icons.Rounded.Groups, pink, "Together mode", "Watch with others in sync", null) { open("together") } }) else null
+                if (F.SHORTS) ({ HubRow(Icons.Rounded.Bolt, orange, "Shorts", "Shorts tab, background play, preloading and swipe actions", null) { open("shorts") } }) else null
               ))
             }
             item(key = "s_data") {
               HubGroup("Downloads and data", listOf<HubItem?>(
                 if (F.DOWNLOADS) ({ HubRow(Icons.Rounded.Download, green, "Downloads and storage", "Download location, quality and storage", null) { open("downloads") } }) else null,
-                if (F.LIBRARY) ({ HubRow(Icons.Rounded.History, grey, "Backup and restore", "Library, settings and recommendations in one file", null) { open("backup") } }) else null,
+                if (F.LIBRARY) ({ HubRow(Icons.Rounded.History, grey, "Backup and restore", "Library and settings in one file", null) { open("backup") } }) else null,
                 { HubRow(Icons.Rounded.Security, green, "Privacy and data", "Incognito, App lock, Kids lock, history and crash reports", privacyChip) { open("privacy") } },
                 { HubRow(Icons.Rounded.FastForward, green, "SponsorBlock and extras", "Skip sponsors, dislikes, DeArrow, backup servers", if (sponsorBlock) "SPONSORBLOCK ON" else null) { open("youtube") } },
-                { HubRow(Icons.Rounded.Cast, teal, "Casting and proxy", "TV casting and network proxy", if (proxy.active) "PROXY ON" else null) { open("connections") } },
-                if (F.ADDONS) ({ HubRow(Icons.Rounded.Extension, blue, "Add-ons", "Install and manage add-ons", null) { open("addons") } }) else null
+                { HubRow(Icons.Rounded.Cast, teal, "Casting and proxy", "TV casting and network proxy", if (proxy.active) "PROXY ON" else null) { open("connections") } }
               ))
             }
             item(key = "s_cinora") {
@@ -391,7 +388,7 @@ fun SettingsScreen(
             "appearance" to "Bottom bar and display", "player" to "Player and gestures", "quality" to "Video and sound",
             "lyrics" to "Subtitles and lyrics", "youtube" to "SponsorBlock and extras", "privacy" to "Privacy and data", "connections" to "Casting and proxy",
             "language" to "Language and region", "superpowers" to "Experimental Lab", "backup" to "Backup and restore",
-            "shorts" to "Shorts", "downloads" to "Downloads and storage", "addons" to "Add-ons", "together" to "Together mode", "recommendations" to "Recommendations", "taste" to "Your taste", "packs" to "Looks", "looks" to "Looks"
+            "shorts" to "Shorts", "downloads" to "Downloads and storage", "addons" to "Sites and sources", "packs" to "Looks", "looks" to "Looks"
           )[current] ?: "Settings"
         Column(
           modifier =
@@ -518,7 +515,7 @@ fun SettingsScreen(
                 val names =
                   mapOf(
                     "audio" to "Audio only", "quiet" to "Quiet mode", "cast" to "Cast", "subtitles" to "Subtitles", "pip" to "Picture-in-picture", "autoplay" to "Autoplay",
-                    "sleep" to "Sleep timer", "lyrics" to "Lyrics", "equalizer" to "Equalizer"
+                    "sleep" to "Sleep timer", "lyrics" to "Lyrics"
                   )
                 Text(
                   "Choose which buttons the player shows",
@@ -547,7 +544,7 @@ fun SettingsScreen(
                   "On a slow or patchy connection, videos start at 480p and climb back to your usual quality once they play smoothly. If the connection drops, Cinora waits and carries on from the same moment instead of showing an error. Home keeps the last videos it loaded, so it opens even offline.")
               }
               Section("Sound") {
-                SLine("equalizer", Icons.Rounded.Equalizer, blue, "Equalizer", if (eq) "On · $eqPreset" else "Off", "Presets and your own Custom setting. Uses your phone's own sound effects, so some phones apply it only to headphones.", onClick = { showEq = true }) { Chevron() }
+
               }
               Section("HDR and Dolby") {
                 val hdr by com.example.core.CorePrefs.hdrVideo.collectAsState()
@@ -672,10 +669,10 @@ fun SettingsScreen(
               if (setAppPin) com.example.ui.privacy.PinSetupDialog("App lock PIN", onDismiss = { setAppPin = false }) { pin -> com.example.core.Bloom.setAppLock(true, pin); setAppPin = false }
               if (offAppPin) com.example.ui.privacy.PinGateDialog("app", "Turn off App lock", onDismiss = { offAppPin = false }) { com.example.core.Bloom.setAppLock(false); offAppPin = false }
               if (setKidsPin) com.example.ui.privacy.PinSetupDialog("Parent PIN for Kids lock", onDismiss = { setKidsPin = false }) { pin ->
-                com.example.core.Bloom.setKidsLock(true, pin); setKidsPin = false; kidsUnlocked = true; com.example.reco.Reco.refilter()
+                com.example.core.Bloom.setKidsLock(true, pin); setKidsPin = false; kidsUnlocked = true
               }
               if (offKidsPin) com.example.ui.privacy.PinGateDialog("kids", "Turn off Kids lock", onDismiss = { offKidsPin = false }) {
-                com.example.core.Bloom.setKidsLock(false); offKidsPin = false; com.example.reco.Reco.refilter()
+                com.example.core.Bloom.setKidsLock(false); offKidsPin = false
               }
               Section("Your data") {
                 SToggle("crash", Icons.Rounded.WarningAmber, green, "Ask after a crash", "Offer to send a report next time", crashPrompt, { com.example.core.CorePrefs.setCrashPrompt(it) },
@@ -745,8 +742,6 @@ fun SettingsScreen(
                 }
               }
             }
-            "recommendations" -> com.example.ui.reco.RecommendationsSettings(onExport = onExportTaste, onImport = onImportTaste, onOpenTaste = { open("taste") })
-            "taste" -> com.example.ui.reco.YourTastePage()
             "homelib" -> {
               val layout by com.example.core.Bloom.homeLayout.collectAsState()
               val finish by com.example.core.Bloom.finishRow.collectAsState()
@@ -807,12 +802,39 @@ fun SettingsScreen(
               SmartDownloadsSection()
               LegacyDownloads(wifiOnlyDownloads, onSetWifiOnly, downloadSettings, onSetDownloadSettings)
             }
-            "addons" -> Section("Add-ons") {
-              Toggle(Icons.Rounded.Extension, blue, "Add-ons", if (addonsPaused) "Switched off (safe mode). Turn on to load your add-ons" else "Load your installed add-ons", !addonsPaused) { onSetAddonsPaused(!it) }
-              Divide()
-              Toggle(Icons.Rounded.Security, blue, "Pass site security checks", "Lets add-ons open sites protected by Cloudflare checks", siteCheck, onSetSiteCheck)
+            "addons" -> {
+              Section("Active sources") {
+                if (installedSources.isEmpty()) {
+                  Line(Icons.Rounded.Extension, blue, "No sources installed", "Tap below to add YouTube, PeerTube, RSS, website, or JS plugins", onClick = onOpenSourcesManager) { Chevron() }
+                } else {
+                  installedSources.forEachIndexed { i, plugin ->
+                    if (i > 0) Divide()
+                    val caps = plugin.approvedCapabilities.joinToString(" · ") { it.label }.take(56)
+                    val tag = if (plugin.manifest.isAdult) "18+ · " else ""
+                    val lockedOff = plugin.manifest.isAdult && !adultSourcesEnabled
+                    Toggle(
+                      Icons.Rounded.Extension,
+                      if (plugin.manifest.isAdult) pink else blue,
+                      plugin.manifest.name,
+                      if (lockedOff) "18+ category is off below" else tag + caps,
+                      plugin.enabled && !lockedOff
+                    ) { on ->
+                      if (plugin.manifest.isAdult && on && !adultSourcesEnabled) {
+                        onSetAdultSourcesEnabled(true)
+                      }
+                      onToggleSourceEnabled(plugin.manifest.id, on)
+                    }
+                  }
+                }
+              }
+              Section("Add & manage") {
+                Line(Icons.Rounded.Add, green, "Add or install a site source", "Paste a JS plugin URL, website URL, RSS feed, or JSON manifest", onClick = onOpenSourcesManager) { Chevron() }
+                Divide()
+                Toggle(Icons.Rounded.LockOpen, pink, "Show 18+ sources", "Reveal and enable user-installed adult-tagged sources in Home and Search", adultSourcesEnabled, onSetAdultSourcesEnabled)
+                Divide()
+                Toggle(Icons.Rounded.Security, blue, "Pass site security checks", "Lets sources open sites protected by browser verification checks", siteCheck, onSetSiteCheck)
+              }
             }
-            "together" -> LegacyTogether(togetherEnabled, onSetTogetherEnabled, togetherRoom, onOpenTogether, onLeaveTogether)
           }
         }
       }
@@ -1014,7 +1036,8 @@ private val SETTING_INDEX: List<SettingHit> =
     SettingHit("looks", "seek", "Seek bar style", "Looks", "seek bar slider wavy squiggly neon capsule material progress"),
     SettingHit("lyrics", "substyle", "Subtitle style", "Lyrics and subtitles", "subtitles captions size colour color background position font bigger"),
     SettingHit("lyrics", "dualsubs", "Dual subtitles", "Lyrics and subtitles", "two languages subtitles captions hindi english translate"),
-    SettingHit("superpowers", "binge", "Binge Buddy", "Experimental Lab", "series episodes anime cartoon course lectures binge download next episode intro"),
+    SettingHit("addons", "sources", "Sites and sources", "Sources and account", "youtube sites plugins addons adult 18+ nsfw toggle sources feed"),
+    SettingHit("addons", "adult", "Show 18+ sources", "Sites and sources", "adult 18+ nsfw mature sources toggle"),
     SettingHit("player", "bedtimemode", "Bedtime mode", "Player and gestures", "night sleep warm colours volume timer bedtime"),
     SettingHit("homelib", "wrapped", "Cinora Wrapped", "Home layout and library", "wrapped year recap stats hours channels"),
     SettingHit("player", "clip", "Clip and share", "Player and gestures", "clip gif cut share moment"),
@@ -1031,7 +1054,7 @@ private val SETTING_INDEX: List<SettingHit> =
     SettingHit("theme", "dark", "Theme", "Theme and colours", "dark light flat dark pure black amoled oled theme night more themes"),
     SettingHit("superpowers", "bgplay", "Background play", "Superpowers", "background minimize screen off audio notification"),
     SettingHit("superpowers", "audioonly", "Audio only", "Superpowers", "audio only sound music data battery headphones"),
-    SettingHit("superpowers", "study", "Study mode", "Experimental Lab", "study school class board exam lectures neet jee upsc ssc cbse"),
+    SettingHit("superpowers", "quiet", "Quiet mode", "Experimental Lab", "mute silent captions lyrics"),
     *(if (com.example.core.Features.CLEAN_BOARD) arrayOf(SettingHit("superpowers", "cleanboard", "Clean board", "Experimental Lab", "clean board teacher whiteboard blackboard notes pdf")) else emptyArray()),
     SettingHit("backup", "importsubs", "Import from NewPipe, Flow or YouTube", "Backup and restore", "subscriptions import takeout newpipe flow history playlists backup"),
     SettingHit("quality", "weaknet", "Weak network help", "Video and sound", "slow network weak signal offline buffering data retry low quality"),
@@ -1297,25 +1320,19 @@ private fun SuperpowersPage(
   onOpenStudy: () -> Unit = {}
 ) {
   val X = com.example.core.ExtrasPrefs
-  val studyOn by com.example.study.StudyPrefs.enabled.collectAsState()
   val audioPower by X.audioOnlyPower.collectAsState()
   val bgPlay by com.example.core.CorePrefs.backgroundPlay.collectAsState()
   val themesPower by X.extraThemes.collectAsState()
   val importPower by X.subsImport.collectAsState()
-  val bingeOn by com.example.core.Bloom.bingeBuddy.collectAsState()
-  com.example.player.SmartPause.init(androidx.compose.ui.platform.LocalContext.current)
-  val smartOn by com.example.player.SmartPause.enabled.collectAsState()
   val themeStyle = com.example.ui.theme.LocalAppearanceSettings.current.themeStyle
   val colors = MaterialTheme.colorScheme
   // Superpowers by type: tap a tile to open its switches.
   data class Kind(val name: String, val emoji: String, val tint: Color, val on: Int, val total: Int, val names: String)
   val kinds =
     listOf(
-      Kind("Playback", "play", Color(0xFF38BDF8), listOf(quiet, audioPower, bgPlay, smartOn).count { it }, 4, "Smart pause · Quiet mode · Audio only · Background play"),
+      Kind("Playback", "play", Color(0xFF38BDF8), listOf(quiet, audioPower, bgPlay).count { it }, 3, "Quiet mode · Audio only · Background play"),
       Kind("Library", "library", Color(0xFF34D399), listOf(importPower).count { it }, 1, "Import subscriptions"),
-      Kind("Wellbeing", "well", Color(0xFFFBBF24), listOf(breaks, bedtime).count { it }, 2, "Break and bedtime reminders"),
-      Kind("Learning", "study", Color(0xFF14B8A6), listOf(studyOn).count { it }, 1, if (com.example.core.Features.CLEAN_BOARD) "Study mode · Clean board" else "Study mode"),
-      Kind("Binge Buddy", "binge", Color(0xFF3B82F6), listOf(bingeOn).count { it }, 1, "Whole series in order, next episode always ready")
+      Kind("Wellbeing", "well", Color(0xFFFBBF24), listOf(breaks, bedtime).count { it }, 2, "Break and bedtime reminders")
     )
   var group by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
   androidx.activity.compose.BackHandler(enabled = group != null) { group = null }
@@ -1360,80 +1377,6 @@ private fun SuperpowersPage(
   }
   fun shows(g: String) = group == g
 
-  if (shows("Binge Buddy")) com.example.ui.binge.BingeSettings()
-
-  if (shows("Learning")) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val focusOn by com.example.study.StudyPrefs.focus.collectAsState()
-    val cleanOn by com.example.study.StudyPrefs.cleanBoard.collectAsState()
-    val look by com.example.study.StudyPrefs.boardLook.collectAsState()
-    val catcherOn by com.example.study.StudyPrefs.boardCatcher.collectAsState()
-    val modelState by com.example.study.CleanBoardModel.state.collectAsState()
-    PowerCard("🎓", "Study mode", "Lectures that teach. Memes stay outside.", studyOn,
-      { com.example.study.StudyPrefs.setEnabled(it) }, isNew = true, key = "study",
-      info = "Finds the right lectures for your country, class and board, or for a competitive exam (JEE, NEET, UPSC, SSC, banking and more). YouTube doesn't label class or teacher country, so Cinora works it out from clues and scores results on your phone: no extra servers. Results come in groups (full courses, chapter lectures, quick revision), with badges like \"Class 10\" or \"Hindi\". Open it with the 🎓 button next to search. Also: Follow course (new lectures arrive in your Library), Focus mode, progress tracking and timestamp notes.") {
-      if (studyOn) {
-        FlowRowButtons(listOf("Open Study mode" to onOpenStudy))
-        var showStudySettings by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-        Row(
-          Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.onSurface.copy(alpha = 0.06f)).clickable { showStudySettings = !showStudySettings }.padding(horizontal = 14.dp, vertical = 12.dp),
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Text("Study mode settings", style = MaterialTheme.typography.titleSmall, color = colors.onSurface, modifier = Modifier.weight(1f))
-          Icon(if (showStudySettings) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown, null, tint = colors.onSurfaceVariant)
-        }
-        if (showStudySettings) {
-          val sw by com.example.study.StudyFeatures.on.collectAsState()
-          com.example.study.StudyFeatures.groups.forEach { g ->
-            Text(g, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = colors.primary, modifier = Modifier.padding(top = 8.dp))
-            if (g == com.example.study.StudyFeatures.FOCUS) {
-              TogetherSwitchRow("Focus mode", "Lectures hide recommendations and comments",
-                "Lectures opened from Study mode show only notes and the lecture itself. Tap 🎓 → Show comments and more to see everything for one video.",
-                focusOn) { com.example.study.StudyPrefs.setFocus(it) }
-            }
-            com.example.study.StudyFeatures.all.filter { it.group == g }.forEach { x ->
-              TogetherSwitchRow(x.title, x.sub, x.info, sw[x.key] ?: x.default) { com.example.study.StudyFeatures.set(x.key, it) }
-            }
-            if (g == com.example.study.StudyFeatures.NOTES && com.example.core.Features.CLEAN_BOARD) Text("Clean board and Board catcher have their own card below.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-          }
-        }
-      }
-    }
-    if (studyOn && com.example.core.Features.CLEAN_BOARD) {
-      PowerCard("🪄", "Clean board", "Teacher in the way? Not any more.", cleanOn,
-        { on ->
-          com.example.study.StudyPrefs.setCleanBoard(on)
-          if (on) scope.launch { com.example.study.CleanBoardModel.ensure(ctx.applicationContext) }
-        }, isNew = true, key = "cleanboard",
-        info = "A tiny on-phone person-finding model (under 1 MB, downloaded the first time you switch this on) spots the teacher. Cinora remembers every part of the board it has seen and patches the teacher's spot with it. Works best with a still camera; the memory resets when the camera zooms or moves, and writing hidden behind the teacher appears once they step aside. Runs only while switched on, about 4 frames a second, to save battery. In the player: 🪄 changes the look, 📸 saves the board.") {
-        if (cleanOn) {
-          Text(
-            when (val st = modelState) {
-              is com.example.study.CleanBoardModel.State.Ready -> "Model ready on this phone."
-              is com.example.study.CleanBoardModel.State.Downloading -> "Downloading the model (under 1 MB)…"
-              is com.example.study.CleanBoardModel.State.Failed -> "Model download failed (${st.why}). Using the simpler motion mode for now."
-              else -> "The model downloads the first time a lecture plays."
-            },
-            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
-          )
-          Row(Modifier.horizontalScroll(rememberScrollState()).clip(RoundedCornerShape(50)).background(colors.onSurface.copy(alpha = 0.08f)).padding(3.dp)) {
-            listOf("ghost" to "👻 Ghost teacher", "invisible" to "🫥 Invisible teacher", "peek" to "🖼️ Board peek").forEach { (k, l) ->
-              Choice(l, look == k) { com.example.study.StudyPrefs.setBoardLook(k) }
-            }
-          }
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-              Text("📸 Board catcher", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
-              Text("Saves a clean board each time it fills up, just before it's wiped", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            }
-            Switch(checked = catcherOn, onCheckedChange = { com.example.study.StudyPrefs.setBoardCatcher(it) })
-          }
-        }
-      }
-    }
-  }
-  if (shows("Playback")) com.example.player.SmartPauseSettings()
   if (shows("Playback")) {
     PowerCard("🤫", "Quiet mode", "Watch without sound: captions or lyrics float over the video", quiet, { X.setQuietMode(it) }, isNew = true, key = "quiet",
       info = "The video plays muted (or very low) and its captions float over the picture: no dark box in full screen, at most two lines at a time, and sound notes like [music] in the middle. Uses the video's own or YouTube's auto captions; music videos without captions show lyrics. Also available from a button in the player.") {
@@ -1667,59 +1610,6 @@ private fun LegacyDownloads(
     Toggle(Icons.Rounded.PhotoLibrary, green, "Save to Gallery when done", "Copies each finished download to Movies/Cinora", ds.autoSaveToGallery) {
       onSetDownloadSettings(ds.copy(autoSaveToGallery = it))
     }
-  }
-}
-
-@Composable
-private fun LegacyTogether(
-  togetherEnabled: Boolean,
-  onSetTogetherEnabled: (Boolean) -> Unit,
-  togetherRoom: com.example.together.TogetherRoom?,
-  onOpenTogether: () -> Unit,
-  onLeaveTogether: () -> Unit
-) {
-  val pink = Color(0xFFFF4D8D)
-  Section("Together mode") {
-    Toggle(Icons.Rounded.Groups, pink, "Together mode", "Watch in sync with your partner, friends or family", togetherEnabled, onSetTogetherEnabled)
-    if (togetherEnabled) {
-      Divide()
-      if (togetherRoom == null) {
-        Line(Icons.Rounded.PlayCircle, pink, "Start or join a room", "Couple, Friends or Family, with a code to share", onClick = onOpenTogether) { Chevron() }
-      } else {
-        Line(Icons.Rounded.Groups, pink, "Room ${togetherRoom.code}", "${togetherRoom.mode} · ${togetherRoom.people} here", onClick = onOpenTogether) { Chevron() }
-        Divide()
-        Line(Icons.Rounded.DeleteSweep, pink, "Leave room", "Exit this room on this phone", onClick = onLeaveTogether) { Chevron() }
-      }
-    }
-  }
-  if (!togetherEnabled) return
-  val on by com.example.together.TogetherPrefs.on.collectAsState()
-  com.example.together.TogetherPrefs.groups.forEach { group ->
-    Section(group) {
-      val rows = com.example.together.TogetherPrefs.all.filter { it.group == group }
-      rows.forEachIndexed { i, sw ->
-        if (i > 0) Divide()
-        TogetherSwitchRow(sw.title, sw.sub, sw.info, on[sw.key] ?: sw.default) { com.example.together.TogetherPrefs.set(sw.key, it) }
-      }
-    }
-  }
-  val memories by com.example.together.TogetherHistory.items.collectAsState()
-  var confirmClear by remember { mutableStateOf(false) }
-  Section("🔒 Privacy") {
-    Line(Icons.Rounded.Lock, pink, "Encrypted, no accounts", "Messages, voice and sync are encrypted with a key made from the room code. The relay only passes on scrambled data.") {}
-    Divide()
-    Line(Icons.Rounded.Mic, pink, "Microphone", "Asked for only the first time you hold the talk button. Nothing is recorded otherwise.") {}
-    Divide()
-    Line(Icons.Rounded.DeleteSweep, pink, "Clear Memory lane", if (memories.isEmpty()) "Nothing saved" else "${memories.size} videos saved on this phone", onClick = { if (memories.isNotEmpty()) confirmClear = true }) { Chevron() }
-  }
-  if (confirmClear) {
-    androidx.compose.material3.AlertDialog(
-      onDismissRequest = { confirmClear = false },
-      title = { Text("Clear Memory lane?") },
-      text = { Text("This removes the list of videos you watched together from this phone.") },
-      confirmButton = { androidx.compose.material3.TextButton(onClick = { com.example.together.TogetherHistory.clear(); confirmClear = false }) { Text("Clear") } },
-      dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
-    )
   }
 }
 

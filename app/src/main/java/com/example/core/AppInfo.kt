@@ -4,7 +4,7 @@ import com.example.BuildConfig
 
 /** The app's name and addresses, kept in one place so a rename is a one-line change. */
 object AppInfo {
-  const val NAME = "Cinora"
+  const val NAME = "Cinora Stream"
   val VERSION: String get() = BuildConfig.VERSION_NAME
   val CODENAME: String get() = BuildConfig.CODENAME
   val FULL_VERSION: String get() = "$VERSION $CODENAME"
@@ -26,6 +26,18 @@ object AppInfo {
   /** Shown in Settings → About → What's new. Newest first. */
   val CHANGELOG =
     listOf(
+      Release(
+        "1.0", "Hyperstream", "2026",
+        listOf(
+          "Lean multi-source streaming fork of Cinora 1.3 (GPL-3.0)",
+          "Source toggles in Settings drive the Home feed, search, and playback directly",
+          "Source chips on Home to filter All or jump straight to any enabled site",
+          "Upgraded plugin engine: related videos, comments, replies, subtitles, chapters, and channel/artist metadata for any supporting site",
+          "Optional 18+ source category toggle in Settings (user-added plugins stay allowed)",
+          "Removed Study/Clean Board, Binge Buddy, Reco, Equalizer, Together mode, Telegram/TDLib, and Smart Pause (zero Google Play Services)",
+          "Kept Ambience, custom seek bars/sliders, Downloads, Library, Subscriptions, Shorts, SponsorBlock, Return YouTube Dislike, DeArrow, Dual Subtitles, PiP, and DLNA Cast"
+        )
+      ),
       Release(
         "1.3", "Dopamine", "2026",
         listOf(

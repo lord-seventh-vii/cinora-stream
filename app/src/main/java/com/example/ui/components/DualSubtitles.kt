@@ -1,4 +1,4 @@
-package com.example.ui.study
+package com.example.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement

@@ -591,7 +591,8 @@ class PlayerControllerManager(
 
   fun appendRelatedItems(more: List<PlexoMediaItem>) {
     _uiState.update { state ->
-      val filtered = com.example.reco.Reco.upNext(state.currentItem, more, state.relatedItems)
+      val existingIds = state.relatedItems.map { it.id }.toSet()
+      val filtered = more.filter { it.id != state.currentItem?.id && it.id !in existingIds }
       state.copy(
         relatedItems = (state.relatedItems + filtered).distinctBy { it.id },
         isLoadingMoreRelated = false

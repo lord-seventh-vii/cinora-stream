@@ -187,23 +187,6 @@ fun PlexoApp(
   val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
   val searchSuggestions by viewModel.searchSuggestions.collectAsStateWithLifecycle()
   var libraryDownloadsTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-  // Study mode (Experimental Lab)
-  val studyOn by com.example.study.StudyPrefs.enabled.collectAsStateWithLifecycle()
-  val studyFocusPref by com.example.study.StudyPrefs.focus.collectAsStateWithLifecycle()
-  val studyIds by viewModel.studyIds.collectAsStateWithLifecycle()
-  val studyLoading by viewModel.studyLoading.collectAsStateWithLifecycle()
-  val studyResults by viewModel.studyResults.collectAsStateWithLifecycle()
-  val studyMessage by viewModel.studyMessage.collectAsStateWithLifecycle()
-  val allNotesForStudy by viewModel.allNotes.collectAsStateWithLifecycle()
-  var showStudy by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-  LaunchedEffect(studyOn) { if (!studyOn) showStudy = false }
-  val openStudySignal by viewModel.openStudy.collectAsStateWithLifecycle()
-  LaunchedEffect(openStudySignal) {
-    if (openStudySignal != 0L && studyOn) {
-      showStudy = true
-      viewModel.playerManager.minimizeToMiniPlayer()
-    }
-  }
   val classicHome by viewModel.classicHome.collectAsStateWithLifecycle()
   val googleSubVideos by viewModel.googleSubVideos.collectAsStateWithLifecycle()
   val searchChannels by viewModel.searchChannels.collectAsStateWithLifecycle()
@@ -226,61 +209,6 @@ fun PlexoApp(
   val chipItems by viewModel.chipItems.collectAsStateWithLifecycle()
   val chipLoading by viewModel.chipLoading.collectAsStateWithLifecycle()
   val shortsQuery by viewModel.shortsQuery.collectAsStateWithLifecycle()
-  val togetherEnabled by viewModel.togetherEnabled.collectAsStateWithLifecycle()
-  val togetherRoom by viewModel.togetherRoom.collectAsStateWithLifecycle()
-  val togetherReaction by viewModel.togetherReaction.collectAsStateWithLifecycle()
-  val togetherName by viewModel.togetherName.collectAsStateWithLifecycle()
-  val togetherTalking by viewModel.togetherTalking.collectAsStateWithLifecycle()
-  val togetherNotice by viewModel.togetherNotice.collectAsStateWithLifecycle()
-  val togetherContext = androidx.compose.ui.platform.LocalContext.current
-  LaunchedEffect(togetherNotice) {
-    togetherNotice?.let {
-      android.widget.Toast.makeText(togetherContext, it, android.widget.Toast.LENGTH_SHORT).show()
-      viewModel.clearTogetherNotice()
-    }
-  }
-  val togetherActions = remember(viewModel) {
-    com.example.ui.screens.TogetherActions(
-      setName = { viewModel.setTogetherName(it) },
-      create = { mode -> viewModel.together.create(mode); viewModel.together.sendState(force = true) },
-      join = { viewModel.together.join(it) },
-      leave = { viewModel.together.leave() },
-      sendChat = { viewModel.sendTogetherChat(it) },
-      react = { viewModel.together.sendReaction(it) },
-      setAnyone = { viewModel.together.setAnyoneCanControl(it) },
-      heart = { viewModel.together.sendHeart() },
-      sleep = { viewModel.together.setSleepTimer(it) },
-      vote = { id, t -> viewModel.together.vote(id, t) },
-      playVideo = { id, t -> viewModel.playTogetherVideo(id, t) },
-      passRemote = { viewModel.together.passRemote(it) },
-      startVoice = { viewModel.startTogetherVoice() },
-      stopVoice = { walkie -> viewModel.stopTogetherVoice(walkie) },
-      playVoiceNote = { viewModel.playVoiceNote(it) },
-      togglePlay = { viewModel.playerManager.togglePlayPause() },
-      pomodoro = { phase, min -> viewModel.together.startPomodoro(phase, min) }
-    )
-  }
-  val togetherExtras = remember(viewModel) {
-    com.example.ui.screens.TogetherExtraActions(
-      ourListAdd = { id, t -> viewModel.together.ourListAdd(id, t) },
-      ourListRemove = { viewModel.together.ourListRemove(it) },
-      loveNote = { id, pos, text -> viewModel.together.loveNote(id, pos, text) },
-      hold = { viewModel.together.hold(it) },
-      holdDone = { viewModel.holdConnected() },
-      groupQueueAdd = { id, t -> viewModel.together.groupQueueAdd(id, t) },
-      setMovieNight = { viewModel.together.setMovieNight(it) }
-    )
-  }
-  val reactionBursts = remember { androidx.compose.runtime.mutableStateListOf<Pair<String, Long>>() }
-  LaunchedEffect(togetherReaction) {
-    val r = togetherReaction ?: return@LaunchedEffect
-    if (com.example.together.TogetherPrefs.isOn("silent")) {
-      // Silent reactions: one small emoji, no shower.
-      android.widget.Toast.makeText(togetherContext, r.first, android.widget.Toast.LENGTH_SHORT).show()
-      return@LaunchedEffect
-    }
-    if (reactionBursts.none { b -> b.second == r.second }) reactionBursts.add(r)
-  }
   val addonStore by viewModel.addonStore.collectAsStateWithLifecycle()
   val addonStoreState by viewModel.addonStoreState.collectAsStateWithLifecycle()
   val ambience by viewModel.ambience.collectAsStateWithLifecycle()
@@ -294,17 +222,7 @@ fun PlexoApp(
     androidx.activity.compose.rememberLauncherForActivityResult(
       androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) viewModel.setCustomAmbience(uri) }
-  val musicEngine by viewModel.musicEngine.collectAsStateWithLifecycle()
-  val musicFx by viewModel.musicFx.collectAsStateWithLifecycle()
-  var showTogether by remember { mutableStateOf(false) }
-  val openTogetherTick by viewModel.openTogetherSheet.collectAsState()
-  LaunchedEffect(openTogetherTick) { if (openTogetherTick > 0) showTogether = true }
-  var showTelegram by remember { mutableStateOf(false) }
   val anime4kEnabled by com.example.player.Anime4K.enabled.collectAsStateWithLifecycle()
-  var showTgPicker by remember { mutableStateOf(false) }
-  val telegramUi by viewModel.telegramUi.collectAsStateWithLifecycle()
-  val telegramChats by viewModel.telegramChats.collectAsStateWithLifecycle()
-  var showMusicModes by remember { mutableStateOf(false) }
   val stackedCards by viewModel.stackedCards.collectAsStateWithLifecycle()
   val shortsBackground by viewModel.shortsBackground.collectAsStateWithLifecycle()
   val shortsList by viewModel.shorts.collectAsStateWithLifecycle()
@@ -370,23 +288,8 @@ fun PlexoApp(
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
       if (uri != null) viewModel.playLocalFile(uri)
     }
-  val tasteExporter =
-    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
-      if (uri != null) runCatching {
-        ctxFiles.contentResolver.openOutputStream(uri)?.use { it.write(com.example.reco.Reco.exportJson().toByteArray()) }
-        android.widget.Toast.makeText(ctxFiles, "Recommendations saved to the file", android.widget.Toast.LENGTH_SHORT).show()
-      }
-    }
-  val tasteImporter =
-    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-      if (uri != null) {
-        val ok = runCatching {
-          val text = ctxFiles.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
-          com.example.reco.Reco.importJson(text, com.example.ui.reco.RecoImportMode.replace)
-        }.getOrDefault(false)
-        android.widget.Toast.makeText(ctxFiles, if (ok) (if (com.example.ui.reco.RecoImportMode.replace) "Recommendations replaced from the file" else "Recommendations merged from the file") else "That file isn't a Cinora recommendations file", android.widget.Toast.LENGTH_SHORT).show()
-      }
-    }
+  val tasteExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { }
+  val tasteImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { }
 
   // Quiet mode 🤫: muted (or very low) with captions on, for every video while it's switched on.
   val quietOn by com.example.core.ExtrasPrefs.quietMode.collectAsStateWithLifecycle()
@@ -448,21 +351,6 @@ fun PlexoApp(
       ) {
         com.example.ui.components.WrappedScreen(viewModel.history.collectAsState().value, onClose = { com.example.ui.components.WrappedState.open.value = false })
       }
-    }
-    // Binge Buddy dialogs, and the quality picker every download asks first.
-    com.example.ui.binge.BingeDialogs(viewModel)
-    // Smart pause: pauses when you look away from the full player, plays when you look back.
-    run {
-      val sp by viewModel.playerUiState.collectAsStateWithLifecycle()
-      com.example.player.SmartPauseWatcher(
-        active = sp.currentItem != null && sp.playerMode == com.example.player.PlayerMode.VIDEO_FULL && !inPipMode,
-        isPlaying = sp.isPlaying,
-        onPause = { viewModel.playerManager.pauseIfPlaying() },
-        onResume = {
-          viewModel.playerManager.seekBy(-com.example.player.SmartPause.REWIND_MS)
-          viewModel.playerManager.playIfPaused()
-        }
-      )
     }
     com.example.ui.components.DownloadAskHost()
     // Clip and share.
@@ -581,9 +469,7 @@ fun PlexoApp(
                 onSearchChange = { viewModel.updateSearchQuery(it) },
                 onSubmitSearch = { viewModel.submitSearch() },
                 isDark = appearance.themeMode != ThemeMode.LIGHT,
-                onToggleTheme = { viewModel.toggleDarkTheme() },
-                studyOn = studyOn,
-                onOpenStudy = { showStudy = true }
+                onToggleTheme = { viewModel.toggleDarkTheme() }
               )
             },
             bottomBar = {
@@ -826,34 +712,29 @@ fun PlexoApp(
 
                     FlowDestination.SETTINGS -> {
                       val yt = installedPlugins.firstOrNull { it.manifest.engineType == com.example.plugins.PluginEngineType.YOUTUBE }
+                      val allInstalledSources by viewModel.installedAllPlugins.collectAsStateWithLifecycle()
+                      val adultOn by viewModel.adultSourcesEnabled.collectAsStateWithLifecycle()
                       com.example.ui.screens.SettingsScreen(
+                        installedSources = allInstalledSources,
+                        onToggleSourceEnabled = { id, on -> viewModel.setPluginEnabled(id, on) },
+                        adultSourcesEnabled = adultOn,
+                        onSetAdultSourcesEnabled = { viewModel.setAdultSourcesEnabled(it) },
+                        onOpenSourcesManager = { viewModel.selectTab(FlowDestination.PLUGINS) },
                         onSetThemeStyle = { viewModel.setThemeStyle(it) },
-                        onOpenStudy = { showStudy = true },
                         onImportSubscriptions = { subsImporter.launch(arrayOf("text/*", "application/json", "application/zip", "*/*")) },
                         isDark = appearance.themeMode != ThemeMode.LIGHT,
                         autoPlayNext = appearance.autoPlayNext,
                         pipOnLeave = pipOnLeave,
                         floatingMini = floatingMini,
                         stackedCards = stackedCards,
-                        togetherRoom = togetherRoom,
                         ambienceChoice = ambience.choice,
                         onOpenAmbience = { showAmbience = true },
-                        onOpenTogether = { showTogether = true },
-                        telegramStatus =
-                          when (telegramUi.stage) {
-                            com.example.telegram.TgStage.READY -> "Logged in" + (if (telegramUi.me.isNotBlank()) " as ${telegramUi.me}" else "") +
-                              (if (telegramUi.linkedChatTitle.isNotBlank()) " · chat: ${telegramUi.linkedChatTitle}" else "")
-                            com.example.telegram.TgStage.UNSUPPORTED -> "Not available on this phone"
-                            else -> "Log in to chat on Telegram in Together rooms"
-                          },
-                        onOpenTelegram = { showTelegram = true },
                         anime4k = anime4kEnabled,
                         onSetAnime4k = { com.example.player.Anime4K.setEnabled(it) },
-                        onLeaveTogether = { viewModel.together.leave() },
-                        musicEngine = musicEngine,
-                        onSetMusicEngine = { viewModel.setMusicEngine(it) },
-                        togetherEnabled = togetherEnabled,
-                        onSetTogetherEnabled = { viewModel.setTogetherEnabled(it) },
+                        musicEngine = false,
+                        onSetMusicEngine = {},
+                        togetherEnabled = false,
+                        onSetTogetherEnabled = {},
                         onSetStackedCards = { viewModel.setStackedCards(it) },
                         shortsEnabled = shortsEnabled,
                         shortsPreload = shortsPreload,
@@ -1051,36 +932,6 @@ fun PlexoApp(
         )
       }
 
-      // 🎓 Study mode screen (Experimental Lab): above the app, below the player.
-      AnimatedVisibility(
-        visible = showStudy && studyOn && !inPipMode,
-        enter = fadeIn() + slideInVertically { it / 8 },
-        exit = fadeOut() + slideOutVertically { it / 8 }
-      ) {
-        com.example.ui.study.StudyScreen(
-          loading = studyLoading,
-          results = studyResults,
-          message = studyMessage,
-          actions =
-            com.example.ui.study.StudyActions(
-              search = { viewModel.studySearch(it) },
-              play = { items, i -> viewModel.playFromStudy(items, i) },
-              playCourse = { url, name -> viewModel.playStudyCourse(url, name) },
-              follow = { url, name, ch, dl -> viewModel.followCourse(url, name, ch, dl) },
-              unfollow = { viewModel.unfollowCourse(it) },
-              notes = { allNotesForStudy },
-              openNote = { viewModel.openNoteAndSeek(it) },
-              deleteNote = { viewModel.deleteNote(it) },
-              clearMessage = { viewModel.clearStudyMessage() },
-              playById = { id, t -> viewModel.playStudyById(id, t) },
-              downloadCourse = { url, name, q -> viewModel.downloadCourse(url, name, q) },
-              listenCourse = { url, name -> viewModel.listenToCourse(url, name) },
-              startStudyRoom = if (togetherEnabled) ({ viewModel.together.create("Study"); showStudy = false; showTogether = true }) else null
-            ),
-          onClose = { showStudy = false }
-        )
-      }
-
       if (floatingMini && !inPipMode && playerState.playerMode == PlayerMode.MINI && playerState.currentItem != null) {
         com.example.ui.components.FloatingMiniPlayer(
           player = activePlayer,
@@ -1124,17 +975,13 @@ fun PlexoApp(
           else com.example.ui.ambience.resolveAmbience(
             ambience.choice,
             playerState.currentItem?.title,
-            if (ambience.followMusic) musicFx.modes else emptySet()
+            emptySet()
           ).let { if (ambience.choice == "None") "None" else it })
             // Lite mode: no moving ambience.
             .let { if (com.example.core.CorePrefs.liteMode.collectAsState().value) "None" else it }
         com.example.ui.ambience.AmbienceGlassTheme(active = ambienceNow != "None" && !inPipMode) {
           VideoPlayerOverlay(
             onSetAudioOnly = { viewModel.playerManager.setAudioOnly(it) },
-            studyFocus = studyFocusPref && (playerState.currentItem?.id in studyIds),
-            isStudyLecture = playerState.currentItem?.id in studyIds,
-            onMarkDoubt = { ms -> playerState.currentItem?.let { viewModel.markDoubt(it, ms) } },
-            onExplainDifferently = { playerState.currentItem?.let { viewModel.explainDifferently(it) } },
             onSelectSubtitle = { viewModel.playerManager.selectSubtitle(it) },
             player = activePlayer,
             playerState = playerState,
@@ -1165,18 +1012,9 @@ fun PlexoApp(
             onSelectQuality = { viewModel.playerManager.selectQuality(it) },
             onSelectAudio = { viewModel.playerManager.switchAudioTrack(it) },
             stackedCards = stackedCards && !liteMode,
-            lockPortrait = togetherRoom != null,
+            lockPortrait = false,
             ambienceScene = ambienceNow,
             ambienceSettings = ambience,
-            togetherEnabled = togetherEnabled,
-            togetherActive = togetherRoom != null,
-            togetherRoom = togetherRoom,
-            onTogetherChat = { viewModel.sendTogetherChat(it) },
-            onTogetherReact = { viewModel.together.sendReaction(it) },
-            onOpenTogether = { showTogether = true },
-            togetherActions = togetherActions,
-            togetherTalking = togetherTalking,
-            onOpenMusicModes = { showMusicModes = true },
             onToggleFavorite = { viewModel.toggleCurrentFavorite() },
             onToggleSubscribe = {
               currentVideo?.let { viewModel.toggleSubscription(it) }
@@ -1197,54 +1035,11 @@ fun PlexoApp(
             onLoadMoreRelated = { viewModel.loadMoreRelatedVideos() },
             showSaveToPlaylist = com.example.core.Features.LIBRARY,
             showDownload = com.example.core.Features.DOWNLOADS,
-            onAddToBinge = if (com.example.core.Bloom.bingeBuddy.collectAsState().value) ({ currentVideo?.let { viewModel.addToBinge(it) } }) else null,
-            showMusicModes = com.example.core.Features.MUSIC_MODES,
             onDislike = { viewModel.dislikeCurrent() }
           )
         }
       }
 
-      if (showTogether) {
-        com.example.ui.screens.TogetherSheet(
-          room = togetherRoom,
-          myName = togetherName,
-          upNext = playerState.relatedItems
-            .filter { togetherRoom?.mode != "Family" || !com.example.together.TogetherPrefs.isOn("kidsafe") || com.example.together.KidSafe.ok(it.title) }
-            .mapNotNull { v -> v.id.takeIf { it.length > 12 }?.takeLast(11)?.let { id -> id to v.title } },
-          actions = togetherActions,
-          onDismiss = { showTogether = false },
-          current = playerState.currentItem?.let { c -> c.id.takeIf { it.length > 12 }?.takeLast(11)?.let { id -> Triple(id, c.title, playerState.positionMs) } },
-          extras = togetherExtras
-        )
-      }
-      if (showTelegram) {
-        val tg = viewModel.telegram
-        com.example.ui.screens.TelegramSheet(
-          ui = telegramUi,
-          onDownload = { tg.downloadLibrary() },
-          onSaveKeys = { id, hash -> tg.saveKeys(id, hash) },
-          onPhone = { tg.submitPhone(it) },
-          onCode = { tg.submitCode(it) },
-          onPassword = { tg.submitPassword(it) },
-          onEmail = { tg.submitEmail(it) },
-          onEmailCode = { tg.submitEmailCode(it) },
-          onRestart = { tg.restartLogin() },
-          onLogOut = { tg.logOut() },
-          onForgetKeys = { tg.forgetKeys() },
-          onPickChat = { showTelegram = false; showTgPicker = true },
-          onDismiss = { showTelegram = false }
-        )
-      }
-      if (showTgPicker) {
-        com.example.ui.screens.TelegramChatPickerSheet(
-          chats = telegramChats,
-          linkedId = telegramUi.linkedChatId,
-          onLoad = { viewModel.telegram.loadChats() },
-          onPick = { viewModel.telegram.linkChat(it) },
-          onUnlink = { viewModel.telegram.unlinkChat() },
-          onDismiss = { showTgPicker = false }
-        )
-      }
       if (showAmbience) {
         com.example.ui.ambience.AmbiencePickerSheet(
           settings = ambience,
@@ -1257,38 +1052,6 @@ fun PlexoApp(
           onPickCustom = { ambiencePicker.launch(arrayOf("image/*", "video/*")) },
           onDismiss = { showAmbience = false }
         )
-      }
-      if (showMusicModes) {
-        com.example.ui.screens.MusicModesSheet(
-          state = musicFx,
-          engineOn = musicEngine,
-          onToggleMode = { viewModel.toggleMusicMode(it) },
-          onPitch = { viewModel.setMusicPitch(it) },
-          onTempo = { viewModel.setMusicTempo(it) },
-          onBass = { viewModel.setMusicBass(it) },
-          onAmbience = { viewModel.setMusicAmbience(it) },
-          onKaraoke = { viewModel.setMusicKaraoke(it) },
-          onReverb = { viewModel.setMusicReverb(it) },
-          onWarmth = { viewModel.setMusicWarmth(it) },
-          onSpatial = { viewModel.setMusicSpatial(it) },
-          onRain = { viewModel.setMusicRain(it) },
-          onReset = { viewModel.resetMusicFx() },
-          onDismiss = { showMusicModes = false }
-        )
-      }
-      // Every reaction becomes a shower of that emoji over the whole screen, video included.
-      reactionBursts.toList().forEach { burst ->
-        androidx.compose.runtime.key(burst.second) {
-          com.example.ui.screens.ReactionRain(
-            emoji = burst.first,
-            stamp = burst.second,
-            onDone = {
-              reactionBursts.remove(burst)
-              viewModel.clearTogetherReaction(burst.second)
-            },
-            modifier = Modifier.fillMaxSize()
-          )
-        }
       }
 
       reminder?.let { text ->
@@ -1488,13 +1251,6 @@ private fun FlowTopHeader(
           }
         }
       }
-      if (studyOn) {
-        // 🎓 Study mode, right beside the search bar.
-        Box(
-          Modifier.padding(start = 6.dp).size(40.dp).clip(androidx.compose.foundation.shape.CircleShape).background(colors.primary.copy(alpha = 0.14f)).clickable(onClick = onOpenStudy),
-          contentAlignment = Alignment.Center
-        ) { Text("🎓", style = MaterialTheme.typography.titleMedium) }
-      }
       Spacer(Modifier.width(6.dp))
       Text(
         "Cancel",
@@ -1516,7 +1272,7 @@ private fun FlowTopHeader(
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-          text = "Cinora",
+          text = "Cinora Stream",
           style = MaterialTheme.typography.headlineSmall,
           color = colors.primary,
           modifier = Modifier.graphicsLayer { alpha = brandAlpha.floatValue }
@@ -1530,11 +1286,6 @@ private fun FlowTopHeader(
       }
 
       Row(verticalAlignment = Alignment.CenterVertically) {
-        if (studyOn) {
-          IconButton(onClick = onOpenStudy, modifier = Modifier.minimumInteractiveComponentSize().testTag("top_study_button")) {
-            Text("🎓", style = MaterialTheme.typography.titleLarge)
-          }
-        }
         IconButton(
           onClick = { onToggleSearch(true) },
           modifier = Modifier.minimumInteractiveComponentSize().testTag("top_search_button")

@@ -57,7 +57,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.core.DlnaCast
-import com.example.core.EqualizerPrefs
 import com.example.core.ExtrasPrefs
 import com.example.core.Lyrics
 import com.example.player.PlexoMediaItem
@@ -109,64 +108,6 @@ fun LyricsSheet(item: PlexoMediaItem, positionMs: Long, onSeek: (Long) -> Unit, 
         style = MaterialTheme.typography.labelSmall,
         color = colors.onSurfaceVariant,
         modifier = Modifier.padding(vertical = 10.dp)
-      )
-    }
-  }
-}
-
-/** Equaliser for videos: presets and five bands you can move yourself (saved as Custom). */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun EqualizerSheet(onDismiss: () -> Unit) {
-  val colors = MaterialTheme.colorScheme
-  val on by ExtrasPrefs.equalizer.collectAsState()
-  val preset by EqualizerPrefs.preset.collectAsState()
-  val gains by EqualizerPrefs.gains.collectAsState()
-  val labels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
-  ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Equalizer", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        Switch(checked = on, onCheckedChange = { ExtrasPrefs.setEqualizer(it); EqualizerPrefs.apply() })
-      }
-      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(EqualizerPrefs.presets.map { it.first } + EqualizerPrefs.CUSTOM) { name ->
-          val sel = name == preset
-          Text(
-            name,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (sel) colors.onPrimary else colors.onSurface,
-            modifier =
-              Modifier.clip(RoundedCornerShape(50))
-                .background(if (sel) colors.primary else colors.onSurface.copy(alpha = 0.10f))
-                .clickable(enabled = on) { EqualizerPrefs.choosePreset(name) }
-                .padding(horizontal = 14.dp, vertical = 8.dp)
-          )
-        }
-      }
-      labels.forEachIndexed { i, label ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(62.dp))
-          Slider(
-            value = gains.getOrElse(i) { 0f },
-            onValueChange = { EqualizerPrefs.setBand(i, it) },
-            valueRange = -12f..12f,
-            enabled = on,
-            modifier = Modifier.weight(1f)
-          )
-          Text(
-            "%+.0f dB".format(gains.getOrElse(i) { 0f }),
-            style = MaterialTheme.typography.labelMedium,
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(54.dp)
-          )
-        }
-      }
-      Text(
-        "Uses your phone's own sound effects. Some phones apply them only to headphones or not at all.",
-        style = MaterialTheme.typography.bodySmall,
-        color = colors.onSurfaceVariant,
-        modifier = Modifier.padding(bottom = 14.dp)
       )
     }
   }

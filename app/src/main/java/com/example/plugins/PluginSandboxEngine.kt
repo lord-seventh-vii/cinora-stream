@@ -556,19 +556,24 @@ class PluginSandboxEngine(context: Context) {
   ): VideoDetailsBundle =
     coroutineScope {
       val owner = plugins.firstOrNull { it.manifest.id == item.pluginId && it.enabled }
+      val pageUrl = item.sourcePageUrl?.takeIf { it.startsWith("http") } ?: item.uri.removePrefix("jsplugin://")
+      val isJs = owner?.manifest?.engineType == PluginEngineType.JS_PLUGIN && pageUrl.startsWith("http")
 
       val relatedDef =
         async(Dispatchers.IO) {
-          val ytOwn =
-            if (owner?.manifest?.engineType == PluginEngineType.YOUTUBE &&
-              PluginCapability.RELATED_VIDEOS in owner.approvedCapabilities
-            ) {
-              runCatching { YouTubePluginEngine.fetchRelatedVideos(item, owner.manifest, fastResolveClient) }
-                .getOrDefault(emptyList())
-            } else emptyList()
+          val ownRelated =
+            when {
+              owner?.manifest?.engineType == PluginEngineType.YOUTUBE &&
+                PluginCapability.RELATED_VIDEOS in owner.approvedCapabilities ->
+                runCatching { YouTubePluginEngine.fetchRelatedVideos(item, owner.manifest, fastResolveClient) }
+                  .getOrDefault(emptyList())
+              isJs && PluginCapability.RELATED_VIDEOS in owner.approvedCapabilities ->
+                jsEngine.related(owner, pageUrl, 1)
+              else -> emptyList()
+            }
           val kw = keywordsOf(item.title).ifBlank { "popular" }
           val others = searchStream(plugins, kw, 6000).toList()
-          interleaveBySource(listOf(ytOwn) + others)
+          interleaveBySource(listOf(ownRelated) + others)
             .filter { it.id != item.id }
             .distinctBy { it.id }
         }
@@ -582,10 +587,25 @@ class PluginSandboxEngine(context: Context) {
             owner != null && owner.manifest.engineType == PluginEngineType.PEERTUBE &&
               PluginCapability.COMMENTS in owner.approvedCapabilities ->
               fetchPeerTubeComments(item, owner)
+            isJs && PluginCapability.COMMENTS in owner.approvedCapabilities ->
+              jsEngine.comments(owner, pageUrl, 1).ifEmpty { item.comments }
             owner == null || PluginCapability.COMMENTS in owner.approvedCapabilities ->
               item.comments
             else -> emptyList()
           }
+        }
+
+      val subsDef =
+        async(Dispatchers.IO) {
+          if (item.subtitles.isNotEmpty() || !isJs) item.subtitles
+          else if (PluginCapability.SUBTITLES in owner.approvedCapabilities) jsEngine.subtitles(owner, pageUrl)
+          else emptyList()
+        }
+
+      val chapsDef =
+        async(Dispatchers.IO) {
+          if (item.chapters.isNotEmpty() || !isJs) item.chapters
+          else jsEngine.chapters(owner, pageUrl)
         }
 
       val sponsorDef =
@@ -603,12 +623,34 @@ class PluginSandboxEngine(context: Context) {
       VideoDetailsBundle(
         relatedItems = relatedDef.await(),
         comments = commentsDef.await(),
-        chapters = item.chapters,
+        chapters = chapsDef.await(),
         qualities = item.qualities,
-        subtitles = item.subtitles,
+        subtitles = subsDef.await(),
         sponsorSegments = sponsorDef.await(),
         activePluginName = owner?.manifest?.name ?: item.sourceLabel
       )
+    }
+
+  suspend fun fetchCommentReplies(
+    item: PlexoMediaItem,
+    repliesKey: String,
+    page: Int,
+    plugins: List<InstalledPlugin>
+  ): List<VideoComment> =
+    withContext(Dispatchers.IO) {
+      val owner = plugins.firstOrNull { it.manifest.id == item.pluginId && it.enabled } ?: return@withContext emptyList()
+      if (owner.manifest.engineType == PluginEngineType.JS_PLUGIN) {
+        jsEngine.replies(owner, repliesKey, page)
+      } else emptyList()
+    }
+
+  suspend fun openSourceChannelHeader(
+    plugin: InstalledPlugin,
+    url: String
+  ): com.example.player.ChannelHeader? =
+    withContext(Dispatchers.IO) {
+      if (plugin.manifest.engineType == PluginEngineType.JS_PLUGIN) jsEngine.channelHeader(plugin, url)
+      else null
     }
 
   suspend fun fetchMoreRelated(
@@ -620,9 +662,17 @@ class PluginSandboxEngine(context: Context) {
     withContext(Dispatchers.IO) {
       val owner = plugins.firstOrNull { it.manifest.id == item.pluginId && it.enabled }
       val excludedIds = (listOf(item.id) + existingRelated.map { it.id }).toSet()
+      val ownPageUrl = item.sourcePageUrl?.takeIf { it.startsWith("http") } ?: item.uri.removePrefix("jsplugin://")
+      val ownMore =
+        if (owner?.manifest?.engineType == PluginEngineType.JS_PLUGIN &&
+          PluginCapability.RELATED_VIDEOS in owner.approvedCapabilities &&
+          ownPageUrl.startsWith("http")
+        ) {
+          jsEngine.related(owner, ownPageUrl, page + 1)
+        } else emptyList()
 
       val kw = keywordsOf(item.title, page).ifBlank { "popular" }
-      val rawMore = interleaveBySource(searchStream(plugins, kw, 6000).toList())
+      val rawMore = interleaveBySource(listOf(ownMore) + searchStream(plugins, kw, 6000).toList())
 
       rawMore.filter { it.id !in excludedIds }.distinctBy { it.id }
     }

@@ -191,14 +191,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
       viewModelScope.launch {
         _isLoadingMoreFeed.value = true
         try {
-          // "Only my topics" with no topic yet: nothing to load.
-          if (com.example.reco.Reco.onlyMineWithoutTopics()) return@launch
-          // Your topics come first: their next pages. With "Only my topics", nothing else is loaded.
-          if (com.example.reco.Reco.enabled.value && com.example.reco.Reco.hasInterests()) {
-            val more = loadMoreTopics()
-            // Topics lead; every other time the normal feed gets a page too, for a little variety.
-            if (com.example.core.Bloom.onlyMyTopics.value || (more && moreTurns++ % 2 == 0)) return@launch
-          }
           repeat(3) {
             val hidden = _hiddenFeedSources.value
             val active = pluginRepo.plugins.value.filter { it.enabled && it.manifest.id !in hidden }
@@ -224,7 +216,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
           // Home never runs dry: when the sources have nothing new, carry on with more videos
           // on the topics you watch most (or popular topics), one topic after another.
           val topics =
-            (com.example.reco.Reco.topTopics(8) + _homeChips.value.map { it.label } + defaultChips).distinct()
+            (_homeChips.value.map { it.label } + defaultChips).distinct()
           if (topics.isNotEmpty()) {
             val topic = topics[endlessTopicIndex++ % topics.size]
             val more = runCatching { sandboxEngine.ytSearchMore(pluginRepo.plugins.value, topic) }.getOrDefault(emptyList())
@@ -253,7 +245,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
       libraryRepo.allPlaylistEntries,
       com.example.core.ContinueHidden.ids.also { com.example.core.ContinueHidden.init(application) }
     ) { list, pls, entries, hidden ->
-      val S = com.example.study.Series
       val seriesIds = pls.filter { it.smartRule?.startsWith("series:") == true }.mapTo(HashSet()) { it.id }
       val inSeries = entries.filter { it.playlistId in seriesIds }.mapTo(HashSet()) { it.mediaId }
       val now = System.currentTimeMillis()
@@ -262,11 +253,10 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
           val d = h.durationMs
           val p = h.lastPositionMs
           !h.isFinished && d > 90_000L && h.mediaId !in hidden && h.mediaId !in inSeries &&
-            !S.looksLikeSong(h.title) &&
             p < d * 0.92 &&
             // Really watched: past 10% (and 30 s), or past 2 minutes. Less than that = didn't like it.
             ((p >= d * 0.10 && p >= 30_000L) || p >= 120_000L) &&
-            (now - h.updatedAtMs < 14L * 86_400_000L || S.isLecture(h.title) || S.episodeOf(h.title) != null)
+            (now - h.updatedAtMs < 14L * 86_400_000L)
         }
         .sortedByDescending { h ->
           val ageDays = (now - h.updatedAtMs) / 86_400_000.0
@@ -513,7 +503,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
         _subscribedFeedItems.value =
           com.example.plugins.PluginSandboxEngine.interleaveBySource(results.map { it.second })
             .distinctBy { it.id }
-            .filterNot { com.example.reco.Reco.isBlocked(it) }
         _subsLoading.value = false
       }
   }
@@ -536,7 +525,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
         val more =
           com.example.plugins.PluginSandboxEngine.interleaveBySource(groups)
             .filter { it.id !in known }
-            .filterNot { com.example.reco.Reco.isBlocked(it) }
         if (more.isNotEmpty()) _subscribedFeedItems.value = _subscribedFeedItems.value + more
         _subsLoading.value = false
       }
@@ -584,438 +572,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
     runCatching { app.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
     val photo = app.contentResolver.getType(uri)?.startsWith("image/") == true
     updateAmbience { it.copy(customUri = uri.toString(), customIsPhoto = photo, choice = com.example.ui.ambience.CUSTOM_AMBIENCE) }
-  }
-
-  // ---- Together mode (Phase 10) ----
-
-  // Off until switched on in Settings → Together mode.
-  private val _togetherEnabled = MutableStateFlow(com.example.core.Features.TOGETHER && feedPrefs.getBoolean("together_enabled", false))
-  val togetherEnabled: StateFlow<Boolean> = _togetherEnabled.asStateFlow()
-
-  fun setTogetherEnabled(on: Boolean) {
-    _togetherEnabled.value = on
-    feedPrefs.edit().putBoolean("together_enabled", on).apply()
-    if (!on) together.leave()
-  }
-
-  private val _togetherName = MutableStateFlow(feedPrefs.getString("together_name", "") ?: "")
-  val togetherName: StateFlow<String> = _togetherName.asStateFlow()
-
-  fun setTogetherName(name: String) {
-    val n = name.trim().take(20)
-    _togetherName.value = n
-    feedPrefs.edit().putString("together_name", n).apply()
-    if (n.isNotBlank()) together.myName = n
-  }
-
-  private val _togetherReaction = MutableStateFlow<Pair<String, Long>?>(null)
-  val togetherReaction: StateFlow<Pair<String, Long>?> = _togetherReaction.asStateFlow()
-
-  fun clearTogetherReaction(stamp: Long) {
-    if (_togetherReaction.value?.second == stamp) _togetherReaction.value = null
-  }
-
-  // While a change from the room is being applied, this phone's own player changes are not sent back.
-  @Volatile private var togetherQuietUntil = 0L
-
-  private fun youtubeIdOf(item: PlexoMediaItem?): String? =
-    item?.takeIf { it.pluginId?.contains("youtube") == true && it.id.length > 12 }?.id?.takeLast(11)
-
-  val together: com.example.together.TogetherManager =
-    com.example.together.TogetherManager(
-      onRemoteState = { s -> viewModelScope.launch { applyTogetherState(s) } },
-      onReaction = { e -> _togetherReaction.value = e to System.nanoTime() },
-      onVoice = { file, name, _ -> viewModelScope.launch { playTogetherVoice(file, name) } },
-      onHeart = { name -> viewModelScope.launch { receiveHeart(name) } },
-      cacheDir = { getApplication<Application>().cacheDir },
-      onMovieNight = { code, at -> com.example.together.MovieNight.schedule(getApplication(), code, at) },
-      currentState = {
-        val st = playerUiState.value
-        val vid = youtubeIdOf(st.currentItem)
-        if (vid == null) null
-        else
-          com.example.together.TogetherState(
-            videoId = vid,
-            title = st.currentItem?.title.orEmpty(),
-            positionMs = st.positionMs,
-            playing = st.isPlaying || st.isBuffering || st.isResolvingStream,
-            sentAtMs = System.currentTimeMillis()
-          )
-      }
-    )
-  val togetherRoom: StateFlow<com.example.together.TogetherRoom?> = together.room
-
-  /** Short messages from the room shown as a toast ("💗 Ana is thinking of you"). */
-  /** Ask the app to open the Together sheet (after joining from a link). */
-  private val _openTogetherSheet = MutableStateFlow(0L)
-  val openTogetherSheet: StateFlow<Long> = _openTogetherSheet.asStateFlow()
-
-  private val _togetherNotice = MutableStateFlow<String?>(null)
-  val togetherNotice: StateFlow<String?> = _togetherNotice.asStateFlow()
-  fun clearTogetherNotice() { _togetherNotice.value = null }
-
-  private val _togetherTalking = MutableStateFlow<String?>(null)
-  /** Name of whoever's walkie-talkie clip is playing now. */
-  val togetherTalking: StateFlow<String?> = _togetherTalking.asStateFlow()
-
-  private fun tOn(key: String) = com.example.together.TogetherPrefs.isOn(key)
-
-  private fun playTogetherVoice(file: java.io.File, name: String) {
-    if (!tOn("walkie")) return
-    _togetherTalking.value = name
-    if (tOn("duck")) playerManager.setDuck(true)
-    com.example.together.VoiceClip.play(file) {
-      viewModelScope.launch {
-        playerManager.setDuck(false)
-        _togetherTalking.value = null
-        runCatching { file.delete() }
-      }
-    }
-  }
-
-  private fun receiveHeart(name: String) {
-    if (!tOn("thinking")) return
-    _togetherNotice.value = "💗 $name is thinking of you"
-    _togetherReaction.value = "💗" to System.nanoTime()
-    runCatching {
-      val app = getApplication<Application>()
-      val v = if (android.os.Build.VERSION.SDK_INT >= 31)
-        (app.getSystemService(android.content.Context.VIBRATOR_MANAGER_SERVICE) as android.os.VibratorManager).defaultVibrator
-      else @Suppress("DEPRECATION") (app.getSystemService(android.content.Context.VIBRATOR_SERVICE) as android.os.Vibrator)
-      v.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 40, 90, 60), -1))
-    }
-  }
-
-  /** Walkie-talkie / voice note: start recording while the button is held. */
-  fun startTogetherVoice(): Boolean = com.example.together.VoiceClip.start(getApplication())
-
-  /** Button let go: send the clip ([walkie] = play at once for everyone). */
-  fun stopTogetherVoice(walkie: Boolean) {
-    val clip = com.example.together.VoiceClip.stopRecording() ?: return
-    together.sendVoice(clip.first, clip.second, walkie)
-  }
-
-  fun playVoiceNote(path: String) {
-    val f = java.io.File(path)
-    if (!f.exists()) return
-    if (tOn("duck")) playerManager.setDuck(true)
-    com.example.together.VoiceClip.play(f) { viewModelScope.launch { playerManager.setDuck(false) } }
-  }
-
-  /**
-   * Room extras while a room is open: Love notes pop up at their moment, the Group queue plays
-   * in turn, and Watch streaks count days watched together.
-   */
-  private fun watchRoomExtras() {
-    viewModelScope.launch {
-      val shown = HashSet<String>()
-      var lastQueuedFor = ""
-      var watchedSec = 0
-      while (true) {
-        kotlinx.coroutines.delay(1000)
-        val r = together.room.value ?: continue
-        val st = playerUiState.value
-        val vid = youtubeIdOf(st.currentItem) ?: continue
-        // 💌 Love notes from the partner, at their moment.
-        if (r.mode == "Couple" && tOn("lovenotes")) {
-          r.loveNotes.firstOrNull { !it.mine && it.videoId == vid && it.id !in shown && kotlin.math.abs(st.positionMs - it.positionMs) < 1500 }?.let { n ->
-            shown += n.id
-            _togetherNotice.value = "💌 ${n.from} left a note here: ${n.text}"
-            _togetherReaction.value = "💌" to System.nanoTime()
-          }
-        }
-        // 🎶 Group queue: when a video ends, the host plays the next one for everyone.
-        if (r.mode == "Friends" && tOn("groupqueue") && r.isHost && r.groupQueue.isNotEmpty() &&
-          st.durationMs > 0 && st.positionMs >= st.durationMs - 1500 && lastQueuedFor != vid
-        ) {
-          lastQueuedFor = vid
-          together.groupQueueNext()?.let { (id, title) -> playTogetherVideo(id, title) }
-        }
-        // 🔥 Watch streaks: five minutes watched together counts the day.
-        if (r.people >= 2 && st.isPlaying) {
-          watchedSec++
-          if (watchedSec >= 300) { com.example.together.TogetherExtras.markToday(r.code); watchedSec = 0 }
-        }
-      }
-    }
-  }
-
-  /** Hold to connect: both pressed until the heart filled. */
-  fun holdConnected() {
-    _togetherReaction.value = "💞" to System.nanoTime()
-    runCatching {
-      val app = getApplication<Application>()
-      val v = if (android.os.Build.VERSION.SDK_INT >= 31)
-        (app.getSystemService(android.content.Context.VIBRATOR_MANAGER_SERVICE) as android.os.VibratorManager).defaultVibrator
-      else @Suppress("DEPRECATION") (app.getSystemService(android.content.Context.VIBRATOR_SERVICE) as android.os.Vibrator)
-      v.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 60, 80, 60, 80, 120), -1))
-    }
-  }
-
-  /** What next? vote winner, or any room video: plays it for everyone. */
-  fun playTogetherVideo(videoId: String, title: String) {
-    applyTogetherState(com.example.together.TogetherState(videoId, title, 0L, true, System.currentTimeMillis()))
-    viewModelScope.launch {
-      kotlinx.coroutines.delay(2500)
-      together.sendState(force = true)
-    }
-  }
-
-  /** Kid-safe filter (Family rooms): titles that look unsuitable for children. */
-  fun kidSafeActive(): Boolean = together.room.value?.mode == "Family" && tOn("kidsafe")
-
-  /**
-   * What you watch teaches the recommendation engine: when one video gives way to another (or the
-   * player closes), the last one is scored as finished, skipped in the first 10 s, or watched part-way.
-   */
-  private fun watchRecoSignals() {
-    viewModelScope.launch {
-      var last: PlexoMediaItem? = null
-      var lastPos = 0L
-      var lastDur = 0L
-      playerUiState.collect { st ->
-        val cur = st.currentItem
-        val prev = last
-        if (prev != null && prev.id != cur?.id) com.example.reco.Reco.watchEnded(prev, lastPos, lastDur)
-        last = cur
-        if (cur != null && st.durationMs > 0) { lastPos = st.positionMs; lastDur = st.durationMs }
-        if (cur == null) { lastPos = 0L; lastDur = 0L }
-      }
-    }
-    // New topics chosen: fetch their videos for Home.
-    viewModelScope.launch {
-      combine(com.example.reco.Reco.profile, com.example.core.Bloom.onlyMyTopics) { p, only -> "$only|" + p.id + p.interests.filter { it.strength > 0 }.joinToString { it.key } }
-        .distinctUntilChanged().collect { fetchTopicPicks(); com.example.reco.Reco.refilter() }
-    }
-  }
-
-  /** 8K and other sizes above 4K: looked up once the video has started, then added to its list. */
-  private fun watchHighRes() {
-    viewModelScope.launch {
-      playerUiState.map { it.currentItem?.id }.distinctUntilChanged().collectLatest { id ->
-        if (id == null) return@collectLatest
-        // Wait for the video's own list, then give it a moment to start playing first.
-        val ready = kotlinx.coroutines.withTimeoutOrNull(20_000) {
-          while (playerUiState.value.currentItem?.qualities.isNullOrEmpty()) kotlinx.coroutines.delay(300)
-          true
-        } ?: return@collectLatest
-        if (!ready) return@collectLatest
-        kotlinx.coroutines.delay(1500)
-        val item = playerUiState.value.currentItem ?: return@collectLatest
-        if (item.id != id) return@collectLatest
-        val vid = youtubeIdOf(item) ?: return@collectLatest
-        val extras = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-          runCatching { com.example.plugins.NewPipeYouTubeBridge.highResExtras(vid, searchHttp) }.getOrDefault(emptyList())
-        }
-        playerManager.addQualities(id, extras)
-      }
-    }
-  }
-
-  private fun watchTogetherExtras() {
-    // Waits for everyone: tell the room when this phone is loading; pause while anyone else is.
-    viewModelScope.launch {
-      var lastLoading = false
-      playerUiState.map { it.isBuffering || it.isResolvingStream }.distinctUntilChanged().collect { loading ->
-        if (together.room.value != null && tOn("wait") && loading != lastLoading) together.sendWaiting(loading)
-        lastLoading = loading
-      }
-    }
-    viewModelScope.launch {
-      var pausedForOthers = false
-      together.room.map { it?.waiting ?: emptySet() }.distinctUntilChanged().collect { waiting ->
-        if (!tOn("wait")) return@collect
-        if (waiting.isNotEmpty() && playerUiState.value.isPlaying) {
-          togetherQuietUntil = System.currentTimeMillis() + 2000L
-          playerManager.pauseIfPlaying()
-          pausedForOthers = true
-        } else if (waiting.isEmpty() && pausedForOthers) {
-          togetherQuietUntil = System.currentTimeMillis() + 2000L
-          playerManager.playIfPaused()
-          pausedForOthers = false
-        }
-      }
-    }
-    // Goodnight mode: the shared sleep timer.
-    viewModelScope.launch {
-      together.room.map { it?.sleepAtMs ?: 0L }.distinctUntilChanged().collectLatest { at ->
-        if (at <= 0L) return@collectLatest
-        kotlinx.coroutines.delay((at - System.currentTimeMillis()).coerceAtLeast(0L))
-        if (together.room.value?.sleepAtMs == at) {
-          togetherQuietUntil = System.currentTimeMillis() + 3000L
-          playerManager.pauseIfPlaying()
-          _togetherNotice.value = "🌙 Goodnight. The video stopped on both phones."
-        }
-      }
-    }
-    // Study room: tell everyone when the shared Pomodoro ends.
-    viewModelScope.launch {
-      together.room.map { (it?.pomoEndMs ?: 0L) to (it?.pomoPhase ?: "") }.distinctUntilChanged().collectLatest { (end, phase) ->
-        if (end <= 0L) return@collectLatest
-        kotlinx.coroutines.delay((end - System.currentTimeMillis()).coerceAtLeast(0L))
-        if (together.room.value?.pomoEndMs == end) _togetherNotice.value = if (phase == "break") "☕ Break over. Back to studying." else "📚 Study time done. Take a break."
-      }
-    }
-    // Memory lane: every video watched in a Couple room.
-    viewModelScope.launch {
-      playerUiState.map { it.currentItem }.distinctUntilChanged { a, b -> a?.id == b?.id }.collect { item ->
-        val r = together.room.value ?: return@collect
-        val vid = youtubeIdOf(item) ?: return@collect
-        if (r.mode == "Couple" && tOn("memory")) com.example.together.TogetherHistory.add(vid, item?.title.orEmpty(), r.mode)
-      }
-    }
-    // Low-data mode (Family rooms): keep videos at 480p or lower.
-    viewModelScope.launch {
-      playerUiState.map { (it.currentItem?.id ?: "") + "|" + it.selectedQuality + "|" + (it.currentItem?.qualities?.size ?: 0) }.distinctUntilChanged().collect {
-        val r = together.room.value ?: return@collect
-        if (r.mode != "Family" || !tOn("lowdata")) return@collect
-        val st = playerUiState.value
-        val h = Regex("""(\d{3,4})p""").find(st.selectedQuality)?.groupValues?.get(1)?.toIntOrNull() ?: return@collect
-        if (h <= 480) return@collect
-        val pick = st.currentItem?.qualities.orEmpty()
-          .mapNotNull { q -> Regex("""(\d{3,4})p""").find(q.label)?.groupValues?.get(1)?.toIntOrNull()?.let { it to q } }
-          .filter { it.first <= 480 }.maxByOrNull { it.first }?.second ?: return@collect
-        playerManager.selectQuality(pick.label)
-      }
-    }
-  }
-
-  // ---- Telegram chat inside Together rooms ----
-  val telegram = com.example.telegram.TelegramManager.also { tg ->
-    tg.init(application)
-    tg.onRoomMessage = { m ->
-      together.addExternalChat(
-        com.example.together.TogetherChat(
-          from = m.senderKey,
-          name = m.sender,
-          text = m.text,
-          mine = m.mine,
-          at = m.dateMs,
-          via = "telegram"
-        )
-      )
-    }
-  }
-  val telegramUi: StateFlow<com.example.telegram.TgUi> = telegram.ui
-  val telegramChats: StateFlow<List<com.example.telegram.TgChat>> = telegram.chats
-
-  /** Room chat: goes to the linked Telegram chat when there is one, otherwise through Plexo. */
-  fun sendTogetherChat(text: String) {
-    if (text.isBlank()) return
-    if (telegram.isLinked && telegram.sendText(text)) return
-    together.sendChat(text)
-  }
-
-  fun sendTogetherInviteToTelegram() {
-    val r = together.room.value ?: return
-    telegram.sendText("🎬 Watch with me on Cinora! Open Cinora, tap Together on any video and enter the code ${r.code}")
-  }
-
-  private var lastTelegramRoom: String? = null
-  private fun watchTelegramRoom() {
-    viewModelScope.launch {
-      together.room.collect { r ->
-        val code = r?.code
-        if (code != null && code != lastTelegramRoom) telegram.loadRecent()
-        lastTelegramRoom = code
-      }
-    }
-  }
-
-  private fun applyTogetherState(s: com.example.together.TogetherState) {
-    val now = System.currentTimeMillis()
-    val st = playerUiState.value
-    val target = s.positionMs + if (s.playing) (now - s.sentAtMs).coerceIn(0L, 8000L) else 0L
-    // Kid-safe filter (Family rooms): don't play a video that looks unsuitable.
-    if (kidSafeActive() && !com.example.together.KidSafe.ok(s.title)) {
-      _togetherNotice.value = "The kid-safe filter skipped a video sent to the room."
-      return
-    }
-    if (youtubeIdOf(st.currentItem) == s.videoId) together.reportSync(kotlin.math.abs(st.positionMs - target))
-    if (youtubeIdOf(st.currentItem) != s.videoId) {
-      val yt = pluginRepo.plugins.value.firstOrNull { it.manifest.engineType == PluginEngineType.YOUTUBE } ?: return
-      togetherQuietUntil = now + 9000L
-      playQueueWithResume(
-        listOf(
-          PlexoMediaItem(
-            id = "${yt.manifest.id}_${s.videoId}",
-            uri = "youtube://${s.videoId}",
-            title = s.title.ifBlank { "Together video" },
-            creator = "",
-            kind = MediaKind.VIDEO,
-            thumbnailPath = "https://i.ytimg.com/vi/${s.videoId}/hqdefault.jpg",
-            sourceLabel = yt.manifest.name,
-            pluginId = yt.manifest.id
-          )
-        ),
-        0,
-        forceStartMs = target
-      )
-    } else {
-      togetherQuietUntil = now + 2500L
-      if (kotlin.math.abs(st.positionMs - target) > 1500L) playerManager.seekTo(target)
-      if (s.playing) playerManager.playIfPaused() else playerManager.pauseIfPlaying()
-    }
-  }
-
-  // ---- Music modes (Phase 11) ----
-
-  // The sound-effects engine sits inside the player, so the switch takes effect after the app restarts.
-  private val _musicEngine = MutableStateFlow(com.example.core.Features.MUSIC_MODES && feedPrefs.getBoolean("music_fx_engine", false))
-  val musicEngine: StateFlow<Boolean> = _musicEngine.asStateFlow()
-
-  fun setMusicEngine(on: Boolean) {
-    _musicEngine.value = on
-    feedPrefs.edit().putBoolean("music_fx_engine", on).apply()
-    _libraryStatusMessage.value = "Close Cinora fully and open it again for this to take effect."
-  }
-
-  private val _musicFx = MutableStateFlow(MusicFxState())
-  val musicFx: StateFlow<MusicFxState> = _musicFx.asStateFlow()
-
-  private fun applyMusicFx() {
-    val s = _musicFx.value
-    // Warmth 0..1 muffles the top end: off, then from about 16 kHz down to about 600 Hz.
-    val lp = if (s.warmth > 0.01f) 16000f * Math.pow(0.04, s.warmth.toDouble()).toFloat() else 0f
-    val hp = if ("Vintage radio" in s.modes) 420f else 0f
-    // The phone's own effects for the sound itself, and a separate quiet track for rain and crackle.
-    com.example.player.SystemSoundFx.apply(lp, hp, s.bass, s.spatial, s.reverb)
-    com.example.player.SideSounds.rain = s.rain
-    com.example.player.SideSounds.crackle = if ("Lo-fi" in s.modes || "Vintage radio" in s.modes) 0.8f else 0f
-    com.example.player.SideSounds.volume = s.ambience
-    com.example.player.SideSounds.update(playerUiState.value.isPlaying)
-    playerManager.setTempoPitch(s.tempo, s.pitch)
-  }
-
-  fun toggleMusicMode(mode: String) {
-    val s = _musicFx.value
-    val preset = MUSIC_PRESETS.firstOrNull { it.name == mode } ?: return
-    _musicFx.value =
-      if (mode in s.modes) {
-        // Turning a preset off puts back what it changed, then re-applies the others still on.
-        val rest = s.modes - mode
-        rest.fold(MusicFxState(pitch = s.pitch, karaoke = s.karaoke, ambience = s.ambience)) { acc, m ->
-          MUSIC_PRESETS.first { it.name == m }.apply(acc).copy(modes = acc.modes + m)
-        }
-      } else {
-        preset.apply(s).copy(modes = s.modes + mode)
-      }
-    applyMusicFx()
-  }
-
-  fun setMusicPitch(v: Float) { _musicFx.value = _musicFx.value.copy(pitch = v); applyMusicFx() }
-  fun setMusicTempo(v: Float) { _musicFx.value = _musicFx.value.copy(tempo = v); applyMusicFx() }
-  fun setMusicBass(v: Float) { _musicFx.value = _musicFx.value.copy(bass = v); applyMusicFx() }
-  fun setMusicAmbience(v: Float) { _musicFx.value = _musicFx.value.copy(ambience = v); applyMusicFx() }
-  fun setMusicKaraoke(v: Int) { _musicFx.value = _musicFx.value.copy(karaoke = v); applyMusicFx() }
-  fun setMusicReverb(v: Float) { _musicFx.value = _musicFx.value.copy(reverb = v); applyMusicFx() }
-  fun setMusicWarmth(v: Float) { _musicFx.value = _musicFx.value.copy(warmth = v); applyMusicFx() }
-  fun setMusicSpatial(v: Float) { _musicFx.value = _musicFx.value.copy(spatial = v); applyMusicFx() }
-  fun setMusicRain(v: Float) { _musicFx.value = _musicFx.value.copy(rain = v); applyMusicFx() }
-
-  fun resetMusicFx() {
-    _musicFx.value = MusicFxState()
-    applyMusicFx()
   }
 
 
@@ -1122,7 +678,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       val got =
         runCatching { sandboxEngine.fetchShorts(pluginRepo.plugins.value, true, shortsPage++, _shortsQuery.value.ifBlank { null }) }.getOrDefault(emptyList())
-      val fresh = got.filter { it.id !in dislikedShorts && !com.example.reco.Reco.isBlocked(it) }.distinctBy { it.id }
+      val fresh = got.filter { it.id !in dislikedShorts }.distinctBy { it.id }
       if (fresh.isNotEmpty()) _shorts.value = fresh
       _shortsRefreshing.value = false
     }
@@ -1137,7 +693,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { sandboxEngine.fetchShorts(pluginRepo.plugins.value, restart && shortsPage == 0, shortsPage++, _shortsQuery.value.ifBlank { null }) }
               .getOrDefault(emptyList())
           val seen = _shorts.value.mapTo(HashSet()) { it.id }
-          val fresh = got.filter { it.id !in dislikedShorts && !com.example.reco.Reco.isBlocked(it) && seen.add(it.id) }
+          val fresh = got.filter { it.id !in dislikedShorts && seen.add(it.id) }
           if (fresh.isNotEmpty()) {
             _shorts.value = _shorts.value + fresh
             return@launch
@@ -1205,7 +761,8 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
     libraryRepo.downloads.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
   /** Personalised Home (Settings → Recommendations). */
-  val smartRankingEnabled: StateFlow<Boolean> = com.example.reco.Reco.enabled
+  private val _smartRankingEnabled = MutableStateFlow(false)
+  val smartRankingEnabled: StateFlow<Boolean> = _smartRankingEnabled.asStateFlow()
 
   private val _homeFeed = MutableStateFlow<List<PlexoMediaItem>>(emptyList())
   /** Home, ranked on the phone by Cinora's recommendation engine (see com.example.reco.Reco). */
@@ -1235,13 +792,13 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
     _pickLoading.value = true
     val minMs = if (mood == "Long watch") 20 * 60_000L else 1L
     val maxMs = if (minutes > 0) minutes * 60_000L else Long.MAX_VALUE
-    pickFits = { it.kind != com.example.player.MediaKind.SHORT && it.durationMs in minMs..maxMs && !com.example.reco.Reco.isBlocked(it) }
-    val topics = com.example.reco.Reco.profile.value.interests.filter { it.strength > 0 }.sortedByDescending { it.strength }.map { it.label }
+    pickFits = { it.kind != com.example.player.MediaKind.SHORT && it.durationMs in minMs..maxMs }
+    val topics = defaultChips
     val queries: List<String> =
       if (mood != null) {
         // A mood chip is your own request: it shows that mood even with "Only my topics" on.
         // Your topics that fit the mood go first ("punjabi" → "punjabi songs").
-        val fitting = topics.filter { t -> com.example.reco.Reco.moodFits(mood, t) }
+        val fitting = topics
           .map { if (mood == "Music") "$it songs" else it }
         (fitting + HomePicks.moodQueries[mood].orEmpty()).distinct().take(6)
       } else {
@@ -1284,7 +841,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   /** Pull down while a chip is on: search again. */
-  fun refreshPicks() = startPicks(com.example.reco.Reco.mood.value, if (com.example.core.Bloom.tenMinutes.value) HomePicks.minutes.value else 0)
+  fun refreshPicks() = startPicks(null, if (com.example.core.Bloom.tenMinutes.value) HomePicks.minutes.value else 0)
   /** Videos on your interested topics, plus one discovery topic, fetched after the feed has shown. */
   private val _topicItems = MutableStateFlow<List<PlexoMediaItem>>(emptyList())
   private var topicJob: Job? = null
@@ -1298,40 +855,11 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
    */
   private fun watchHomeFeed() {
     viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
-      var lastIds: Set<String> = emptySet()
-      var lastVersion = -1
-      var lastFullAt = 0L
-      combine(combinedFeedItems, _topicItems, subscribedFeedItems, com.example.reco.Reco.version, com.example.reco.Reco.hideVersion) { feed, topics, subs, v, _ ->
-        FeedInputs(feed, topics, subs, v)
-      }.collectLatest { inp ->
-        // A signed-in YouTube home feed keeps YouTube's own order; blocks still apply.
-        // With your own topics (or "Only my topics"), it goes through ranking like everyone else's, so topics lead.
-        if (inp.feed.firstOrNull()?.category == "For You" && !com.example.reco.Reco.hasInterests() && !com.example.reco.Reco.onlyMineWithoutTopics()) {
-          _homeFeed.value = inp.feed.filterNot { com.example.reco.Reco.isBlocked(it) }.distinctBy { it.id }
-          return@collectLatest
-        }
-        val subsNames = subscriptions.value.map { it.creatorName }.toSet()
-        // New uploads from followed channels join the pool so "fresh first" can put them on top.
-        val freshSubs = inp.subs.filter { com.example.reco.Reco.features(it).ageHours <= 72f }.take(20)
-        val pool = (inp.feed + inp.topics + freshSubs).distinctBy { it.id }
-        val ids = pool.mapTo(LinkedHashSet()) { it.id }
-        val now = System.currentTimeMillis()
-        // Your topics' videos arrive a few seconds after the feed. When they do and Home doesn't lead
-        // with them yet, everything is ranked again so they come first (not added at the bottom).
-        val topicsArrived =
-          com.example.reco.Reco.hasInterests() && pool.any { it.id !in lastIds && com.example.reco.Reco.isFromTopic(it.id) } &&
-            _homeFeed.value.take(12).count { com.example.reco.Reco.matchesInterest(it) } < 6
-        val onlyAdded = inp.version == lastVersion && lastIds.isNotEmpty() && ids.containsAll(lastIds) && _homeFeed.value.isNotEmpty() && !topicsArrived
-        _homeFeed.value =
-          if (onlyAdded && now - lastFullAt > 4000) {
-            val shown = _homeFeed.value.filterNot { com.example.reco.Reco.isBlocked(it) }
-            com.example.reco.Reco.rankMore(shown, pool.filter { it.id !in lastIds }, subsNames)
-          } else {
-            lastFullAt = now
-            com.example.reco.Reco.rank(pool, subsNames)
-          }
-        lastIds = ids
-        lastVersion = inp.version
+      combine(combinedFeedItems, subscribedFeedItems) { feed, subs ->
+        val pool = (feed + subs.take(12)).distinctBy { it.id }
+        pool
+      }.collectLatest { pool ->
+        _homeFeed.value = pool
       }
     }
   }
@@ -1355,7 +883,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
           val page = kotlinx.coroutines.withTimeoutOrNull(20_000) {
             runCatching { sandboxEngine.ytPagerNext(pluginRepo.plugins.value, pagerFor(t)) }.getOrDefault(emptyList())
           }.orEmpty().filter { it.kind != MediaKind.SHORT }
-          if (t != discoveryNow) com.example.reco.Reco.markFromTopic(page.map { it.id }, t)
           page
         }
       }.map { it.await() }
@@ -1364,12 +891,12 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
   /** Videos on your topics (up to 6, your own typed ones first) and one to discover, without holding up Home. */
   private fun fetchTopicPicks() {
     topicJob?.cancel()
-    if (!com.example.reco.Reco.enabled.value) { _topicItems.value = emptyList(); _emptyTopics.value = emptyList(); return }
+    if (true) { _topicItems.value = emptyList(); _emptyTopics.value = emptyList(); return }
     topicJob = viewModelScope.launch {
       val onlyMine = com.example.core.Bloom.onlyMyTopics.value
       // With "Only my topics", every topic you chose (up to 12) is searched, not just the top 6.
-      val mine = com.example.reco.Reco.topTopics(if (onlyMine) 12 else 6)
-      discoveryNow = if (onlyMine) null else com.example.reco.Reco.discoveryTopic()
+      val mine = emptyList<String>()
+      discoveryNow = null
       val topics = (mine + listOfNotNull(discoveryNow)).distinct()
       if (topics.isEmpty()) { _topicItems.value = emptyList(); _emptyTopics.value = emptyList(); return@launch }
       kotlinx.coroutines.delay(400) // several taps in a row: search once
@@ -1381,7 +908,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
       _emptyTopics.value = topics.zip(groups).filter { (t, g) -> t in mine && g.isEmpty() }.map { it.first }
       val fresh = com.example.plugins.PluginSandboxEngine.interleaveBySource(groups)
       _topicItems.value = fresh
-      com.example.reco.Reco.topicPool = fresh.filter { com.example.reco.Reco.isFromTopic(it.id) }
       // Only your own topics' videos are kept for next time (the discovery topic's aren't),
       // so after a restart they're still known as yours.
       val ownOnly = com.example.plugins.PluginSandboxEngine.interleaveBySource(topics.zip(groups).filter { it.first != discoveryNow }.map { it.second })
@@ -1392,14 +918,13 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
   /** Home reached the end: the next page of every topic. Returns true if anything new came. */
   private suspend fun loadMoreTopics(): Boolean {
     val onlyMine = com.example.core.Bloom.onlyMyTopics.value
-    val topics = (com.example.reco.Reco.topTopics(if (onlyMine) 12 else 6) + listOfNotNull(discoveryNow.takeIf { !onlyMine })).distinct()
+    val topics = emptyList<String>()
       .filter { topicPagers[it.lowercase()]?.finished != true }
     if (topics.isEmpty()) return false
     val seen = _topicItems.value.mapTo(HashSet()) { it.id }
     val fresh = com.example.plugins.PluginSandboxEngine.interleaveBySource(topicPages(topics)).filter { seen.add(it.id) }
     if (fresh.isEmpty()) return false
     _topicItems.value = _topicItems.value + fresh
-    com.example.reco.Reco.topicPool = _topicItems.value.filter { com.example.reco.Reco.isFromTopic(it.id) }
     return true
   }
 
@@ -1415,7 +940,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
 
   /** Search results, with channel pictures filled in where a result came without one. */
   val unifiedSearchResults: StateFlow<List<PlexoMediaItem>> =
-    kotlinx.coroutines.flow.combine(_unifiedSearchResults, _searchChannelCards, com.example.reco.Reco.hideVersion) { all, cards, _ ->
+    kotlinx.coroutines.flow.combine(_unifiedSearchResults, _searchChannelCards) { all, cards ->
       // Kids lock: safe search.
       val list = if (com.example.core.Bloom.kidsLock.value) all.filter { !com.example.core.KidsSafe.unsafe(it.title, it.description) } else all
       val known = HashMap<String, String>()
@@ -1513,19 +1038,13 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
 
   init {
     viewModelScope.launch {
-      combine(com.example.reco.Reco.mood, HomePicks.minutes, com.example.core.Bloom.tenMinutes) { m, min, on -> m to (if (on) min else 0) }
+      combine(HomePicks.minutes, com.example.core.Bloom.tenMinutes) { min, on -> null to (if (on) min else 0) }
         .distinctUntilChanged()
         .collect { (m, min) -> startPicks(m, min) }
     }
-    watchTelegramRoom()
     watchUpNext()
-    initStudyMode()
-    com.example.together.TogetherPrefs.init(getApplication())
-    com.example.together.TogetherHistory.init(getApplication())
-    watchTogetherExtras()
     watchHighRes()
     watchHomeFeed()
-    watchRecoSignals()
     com.example.core.Bloom.init(getApplication())
     com.example.player.Anime4K.init(getApplication())
     // Rain and crackle follow the video: they play only while it plays.
@@ -1534,29 +1053,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
     }
     // The old experimental sound engine is retired.
     feedPrefs.edit().putBoolean("music_fx_engine", false).apply()
-    // Use the name saved earlier for Together rooms.
-    _togetherName.value.takeIf { it.isNotBlank() }?.let { together.myName = it }
-    // Together mode: tell the room when this phone plays, pauses, seeks or changes video.
-    viewModelScope.launch {
-      var lastId: String? = null
-      var lastPlaying = false
-      var lastPos = 0L
-      var lastAt = 0L
-      playerUiState.collect { st ->
-        if (together.room.value == null) {
-          lastAt = 0L
-          return@collect
-        }
-        val now = System.currentTimeMillis()
-        val id = st.currentItem?.id
-        val playing = st.isPlaying || st.isBuffering || st.isResolvingStream
-        val expected = lastPos + if (lastPlaying) (now - lastAt) else 0L
-        val jumped = lastAt != 0L && id == lastId && kotlin.math.abs(st.positionMs - expected) > 3000L
-        val changed = lastAt != 0L && (id != lastId || playing != lastPlaying || jumped)
-        lastId = id; lastPlaying = playing; lastPos = st.positionMs; lastAt = now
-        if (changed && now > togetherQuietUntil && !st.isResolvingStream) together.sendState()
-      }
-    }
     viewModelScope.launch {
       combine(subscriptions, pluginRepo.plugins.map { it.size }.distinctUntilChanged()) { s, _ -> s }
         .collect { reloadSubscriptionVideos(it) }
@@ -1570,9 +1066,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
       com.example.core.WeakNet.init(getApplication())
       val cachedTopics = pluginRepo.loadTopicCache()
       if (cachedTopics.isNotEmpty() && _topicItems.value.isEmpty()) {
-        com.example.reco.Reco.markFromTopic(cachedTopics.map { it.id })
         _topicItems.value = cachedTopics
-        com.example.reco.Reco.topicPool = cachedTopics
       }
       val cachedFeed = pluginRepo.loadFeedCache()
       if (cachedFeed.isNotEmpty()) {
@@ -1633,14 +1127,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun selectTab(tab: FlowDestination) {
-    // Lock other tabs while studying: Home, Shorts and Subscriptions wait for the Pomodoro block.
-    if (tab in setOf(FlowDestination.HOME, FlowDestination.SHORTS, FlowDestination.SUBSCRIPTIONS) &&
-      com.example.study.StudyFeatures.isOn("locktabs") && com.example.study.StudyPomodoro.studying()
-    ) {
-      val left = ((com.example.study.StudyPomodoro.endMs.value - System.currentTimeMillis()) / 60_000L) + 1
-      _togetherNotice.value = "📚 Study block running: ${tab.label} unlocks in $left min."
-      return
-    }
     if (_showSearchBar.value || _searchQuery.value.isNotEmpty() || _isSearching.value) {
       searchJob?.cancel()
       _showSearchBar.value = false
@@ -1706,7 +1192,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
       val list = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         com.example.plugins.NewPipeYouTubeBridge.suggestions(query)
       }
-      if (_searchQuery.value == query) _searchSuggestions.value = list.filter { com.example.reco.Reco.allowSuggestion(it) }
+      if (_searchQuery.value == query) _searchSuggestions.value = list
     }
     if (query.isBlank()) {
       searchJob?.cancel()
@@ -1765,7 +1251,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
           val more = sandboxEngine.ytSearchMore(pluginRepo.plugins.value, q)
           if (_submittedQuery.value != q) return@launch
           val seen = _unifiedSearchResults.value.mapTo(HashSet()) { it.id }
-          val fresh = more.filter { seen.add(it.id) }.filterNot { com.example.reco.Reco.isBlocked(it) }
+          val fresh = more.filter { seen.add(it.id) }
           if (fresh.isNotEmpty()) _unifiedSearchResults.value = _unifiedSearchResults.value + fresh
         } finally {
           _isLoadingMoreResults.value = false
@@ -1784,7 +1270,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
           val more = sandboxEngine.ytSearchMore(pluginRepo.plugins.value, label)
           if (_selectedChip.value != label) return@launch
           val seen = _chipItems.value.mapTo(HashSet()) { it.id }
-          val fresh = more.filter { seen.add(it.id) }.filterNot { com.example.reco.Reco.isBlocked(it) }
+          val fresh = more.filter { seen.add(it.id) }
           if (fresh.isNotEmpty()) _chipItems.value = _chipItems.value + fresh
         } finally {
           _isLoadingMoreResults.value = false
@@ -1825,7 +1311,19 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
       sourceLabel.ifBlank { pluginRepo.plugins.value.firstOrNull { it.manifest.id == pluginId }?.manifest?.name.orEmpty() }
     _channelPage.value = ChannelPageState(name, pluginId, url, label, emptyList(), loading = true)
     if (!isYouTubePlugin(pluginId)) {
-      loadChannelPage(1)
+      val owner = pluginRepo.plugins.value.firstOrNull { it.manifest.id == pluginId }
+      if (owner?.manifest?.engineType == com.example.plugins.PluginEngineType.JS_PLUGIN && !url.isNullOrBlank()) {
+        channelJob =
+          viewModelScope.launch {
+            val header = runCatching { sandboxEngine.openSourceChannelHeader(owner, url) }.getOrNull()
+            if (header != null) {
+              _channelPage.value = _channelPage.value?.copy(header = header, name = header.name.ifBlank { name })
+            }
+            loadChannelPage(1)
+          }
+      } else {
+        loadChannelPage(1)
+      }
       return
     }
     // YouTube: the real channel page, with its banner, picture and sections.
@@ -2046,7 +1544,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
       // Stream links expire, so YouTube videos are looked up again when going back.
       if (r.pluginId?.contains("youtube") == true && r.id.length >= 11 && !r.isLocalFile) r.copy(uri = "youtube://${r.id.takeLast(11)}", audioUri = null, qualities = emptyList()) else r
     }
-    items.getOrNull(startIndex)?.let { com.example.reco.Reco.opened(it) }
     com.example.player.PlaybackStats.markTap()
     val safeIndex = startIndex.coerceIn(0, items.lastIndex)
     val completedDownloads =
@@ -2228,7 +1725,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
 
   fun toggleFavorite(item: PlexoMediaItem) {
     val currentlyFav = favorites.value.any { it.mediaId == item.id }
-    if (!currentlyFav) com.example.reco.Reco.liked(item)
     viewModelScope.launch {
       libraryRepo.toggleFavorite(item, currentlyFav)
     }
@@ -2342,7 +1838,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun addToPlaylist(playlistId: String, item: PlexoMediaItem) {
-    com.example.reco.Reco.saved(item)
     viewModelScope.launch {
       libraryRepo.addToPlaylist(playlistId, item)
       _libraryStatusMessage.value = "Added \"${item.title}\" to playlist"
@@ -2351,582 +1846,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
 
   fun reorderPlaylist(rowIds: List<Long>) {
     viewModelScope.launch { libraryRepo.reorderPlaylist(rowIds) }
-  }
-
-  // ---- Binge Buddy (Experimental Lab): a series in order, with the next episodes downloaded ----
-  /** What was chosen in the "Add to Binge Buddy" dialog. [mode]: next · around · start · new. */
-  data class BingePlan(val download: Boolean, val mode: String, val n: Int, val quality: String, val wifiOnly: Boolean)
-
-  /** The Binge Buddy dialog on screen: choose · notSeries · unsure · confirm. */
-  data class BingeAsk(
-    val item: PlexoMediaItem,
-    val stage: String,
-    val offer: Boolean = false,
-    val show: String = "",
-    val candidates: List<PlexoMediaItem> = emptyList(),
-    val found: List<PlexoMediaItem> = emptyList(),
-    val plan: BingePlan? = null,
-    val seriesId: String? = null,
-    val toDownload: List<PlexoMediaItem> = emptyList()
-  )
-  private val _bingeAsk = MutableStateFlow<BingeAsk?>(null)
-  val bingeAsk: StateFlow<BingeAsk?> = _bingeAsk.asStateFlow()
-  private val _bingeBusy = MutableStateFlow(false)
-  val bingeBusy: StateFlow<Boolean> = _bingeBusy.asStateFlow()
-  private var bingePaused = false
-
-  /** "Skip the intro in this series automatically?" */
-  data class IntroOffer(val seriesId: String, val name: String, val from: Long, val to: Long)
-  private val _introOffer = MutableStateFlow<IntroOffer?>(null)
-  val introOffer: StateFlow<IntroOffer?> = _introOffer.asStateFlow()
-  private val introSkipped = HashSet<String>()
-  private val introSeekIds = HashMap<String, String>()
-  @Volatile private var autoSeeking = false
-
-  private fun isSeriesPlaylist(p: com.example.data.PlaylistEntity) = p.smartRule?.startsWith("series:") == true
-
-  private fun seriesEntries(id: String) =
-    allPlaylistEntries.value.filter { it.playlistId == id }.sortedWith(compareBy({ it.sortOrder }, { it.rowId }))
-
-  private fun seriesOf(mediaId: String): com.example.data.PlaylistEntity? {
-    val ids = allPlaylistEntries.value.filter { it.mediaId == mediaId }.mapTo(HashSet()) { it.playlistId }
-    if (ids.isEmpty()) return null
-    return playlists.value.firstOrNull { isSeriesPlaylist(it) && it.id in ids }
-  }
-
-  private fun watchedIds() = history.value.filter { it.isFinished }.mapTo(HashSet()) { it.mediaId }
-  private fun downloadedOrQueued() = downloads.value.mapTo(HashSet()) { it.mediaId }
-  private fun bingeToast(text: String) = android.widget.Toast.makeText(getApplication(), text, android.widget.Toast.LENGTH_LONG).show()
-  private fun titleCase(s: String) = s.split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
-
-  /** The "Binge Buddy" button under the video: pause and ask. */
-  fun addToBinge(item: PlexoMediaItem) {
-    if (item.isLocalFile) return
-    bingePaused = playerUiState.value.isPlaying
-    playerManager.pauseIfPlaying()
-    _bingeAsk.value = BingeAsk(item, "choose", show = com.example.study.Series.showName(item.title))
-  }
-
-  private fun resumeAfterBinge() {
-    if (bingePaused) { bingePaused = false; playerManager.playIfPaused() }
-  }
-
-  fun bingeDismiss() {
-    val a = _bingeAsk.value
-    _bingeAsk.value = null
-    if (a?.offer == true) com.example.core.Bloom.setBingeOffered(a.item.creator + "|" + a.show)
-    resumeAfterBinge()
-  }
-
-  fun bingeNeverChannel() {
-    _bingeAsk.value?.let { com.example.core.Bloom.setBingeNever(it.item.creator) }
-    _bingeAsk.value = null
-    resumeAfterBinge()
-  }
-
-  /** Watches what plays: offers Binge Buddy after an episode, keeps the next ones downloaded, skips intros. */
-  private fun watchBinge() {
-    com.example.core.BingeBuddy.init(getApplication())
-    com.example.player.PlayerControllerManager.offlineCopy = { id ->
-      if (!com.example.core.BingeBuddy.offlineSwitch.value) null
-      else downloads.value.firstOrNull { it.mediaId == id && it.status == "COMPLETED" }?.localFilePath
-    }
-    com.example.player.PlayerControllerManager.onUserSeek = { id, from, to -> if (!autoSeeking) onBingeSeek(id, from, to) }
-    watchBingeHome()
-    viewModelScope.launch {
-      var last: PlexoMediaItem? = null
-      var lastPos = 0L
-      var lastDur = 0L
-      var intro: com.example.core.BingeBuddy.SeriesCfg? = null
-      playerUiState.collect { st ->
-        val cur = st.currentItem
-        if (cur?.id != last?.id) {
-          val ended = last
-          if (ended != null && lastDur > 60_000 && lastPos >= lastDur * 0.8) {
-            if (seriesOf(ended.id) != null) bingeAfterEpisode(ended) else maybeOfferSeries(ended)
-          }
-          if (ended != null) com.example.ui.ContinueWidget.refresh(getApplication())
-          last = cur
-          intro = cur?.let { c -> seriesOf(c.id)?.let { com.example.core.BingeBuddy.cfg(it.id) } }?.takeIf { it.introAuto && it.introTo > 0 }
-        }
-        if (cur != null && st.durationMs > 0) { lastPos = st.positionMs; lastDur = st.durationMs }
-        // Skip intro: at the series' usual intro, jump to where it ends.
-        val i = intro
-        if (cur != null && i != null && com.example.core.BingeBuddy.skipIntro.value && cur.id !in introSkipped &&
-          st.positionMs in i.introFrom..(i.introTo - 5_000)
-        ) {
-          introSkipped += cur.id
-          autoSeeking = true
-          playerManager.seekTo(i.introTo)
-          autoSeeking = false
-          android.widget.Toast.makeText(getApplication(), "Skipped intro", android.widget.Toast.LENGTH_SHORT).show()
-        }
-      }
-    }
-  }
-
-  private suspend fun maybeOfferSeries(item: PlexoMediaItem) {
-    if (!com.example.core.Bloom.bingeBuddy.value || com.example.core.Bloom.incognito.value || item.isLocalFile) return
-    if (com.example.study.Series.episodeOf(item.title) == null) return
-    if (item.creator.isBlank() || com.example.core.Bloom.bingeNever(item.creator)) return
-    val show = com.example.study.Series.showName(item.title)
-    if (com.example.core.Bloom.bingeOffered(item.creator + "|" + show)) return
-    if (_bingeAsk.value != null) return
-    _bingeAsk.value = BingeAsk(item, "choose", offer = true, show = show)
-  }
-
-  /** The user seeked forward near the start of an episode: maybe the intro. Twice the same way → offer to skip it. */
-  private fun onBingeSeek(id: String, from: Long, to: Long) {
-    if (!com.example.core.BingeBuddy.skipIntro.value) return
-    if (from > 5 * 60_000L || (to - from) !in 20_000L..180_000L) return
-    val pl = seriesOf(id) ?: return
-    val c = com.example.core.BingeBuddy.cfg(pl.id)
-    if (c.introAuto || c.introAsked) return
-    // Only one skip per episode counts.
-    if (introSeekIds[pl.id] == id) return
-    introSeekIds[pl.id] = id
-    val skips = (c.skips + to).takeLast(4)
-    com.example.core.BingeBuddy.saveCfg(pl.id, c.copy(skips = skips))
-    if (skips.size >= 2 && kotlin.math.abs(skips[skips.size - 1] - skips[skips.size - 2]) <= 10_000L) {
-      _introOffer.value = IntroOffer(pl.id, pl.name, (from - 2_000L).coerceAtLeast(0L), (skips[skips.size - 1] + skips[skips.size - 2]) / 2)
-    }
-  }
-
-  fun introAnswer(yes: Boolean) {
-    val o = _introOffer.value ?: return
-    _introOffer.value = null
-    com.example.core.BingeBuddy.updateCfg(o.seriesId) { it.copy(introAsked = true, introAuto = yes, introFrom = o.from, introTo = o.to) }
-    if (yes) bingeToast("Intro of \"${o.name}\" will be skipped from now on")
-  }
-
-  /** Save, or Save and download: finds every episode in the background while the video plays. */
-  fun bingeStart(plan: BingePlan, nameOverride: String? = null) {
-    val ask = _bingeAsk.value ?: return
-    val item = ask.item
-    _bingeAsk.value = null
-    if (ask.offer) com.example.core.Bloom.setBingeOffered(item.creator + "|" + ask.show)
-    resumeAfterBinge()
-    viewModelScope.launch {
-      _bingeBusy.value = true
-      bingeToast(if (nameOverride != null) "Binge Buddy is searching for \"$nameOverride\"…" else "Binge Buddy is finding every episode…")
-      val r = try { bingeFind(item, nameOverride) } finally { _bingeBusy.value = false }
-      when {
-        r.episodes.size <= 1 && r.unsure.isEmpty() -> _bingeAsk.value = BingeAsk(item, "notSeries", show = r.show, plan = plan)
-        r.episodes.size <= 1 -> _bingeAsk.value = BingeAsk(item, "unsure", show = r.show, plan = plan, candidates = r.unsure, found = r.episodes)
-        else -> {
-          val id = bingeSave(item, r.show, r.episodes, plan, r.lecture)
-          if (r.unsure.isNotEmpty()) _bingeAsk.value = BingeAsk(item, "unsure", show = r.show, plan = plan, candidates = r.unsure, found = r.episodes, seriesId = id)
-          else bingeDownloadPlan(id, titleCase(r.show), item, plan)
-        }
-      }
-    }
-  }
-
-  /** Picked from the "Are these episodes?" list. */
-  fun bingeUnsureDone(selected: List<PlexoMediaItem>) {
-    val a = _bingeAsk.value ?: return
-    _bingeAsk.value = null
-    val plan = a.plan ?: return
-    viewModelScope.launch {
-      val id = a.seriesId
-      if (id == null) {
-        val eps = sortEpisodes(a.found + selected)
-        if (eps.size <= 1) {
-          bingeToast("Nothing saved. Only this video was found")
-          return@launch
-        }
-        val sid = bingeSave(a.item, a.show, eps, plan, com.example.study.Series.isLecture(a.item.title))
-        bingeDownloadPlan(sid, titleCase(a.show), a.item, plan)
-      } else {
-        selected.forEach { libraryRepo.addToPlaylist(id, it) }
-        kotlinx.coroutines.delay(300)
-        sortSeries(id)
-        if (selected.isNotEmpty()) bingeToast("Added ${selected.size} more episode" + if (selected.size == 1) "" else "s")
-        bingeDownloadPlan(id, titleCase(a.show), a.item, plan)
-      }
-    }
-  }
-
-  /** Not a series: just download this video. */
-  fun bingeDownloadOne() {
-    val a = _bingeAsk.value ?: return
-    _bingeAsk.value = null
-    downloadWithQuality(a.item, a.plan?.quality ?: "Best")
-    bingeToast("Downloading this video")
-  }
-
-  /** Not a series: follow the channel, its new uploads download by themselves (Smart downloads). */
-  fun bingeFollowChannel() {
-    val a = _bingeAsk.value ?: return
-    _bingeAsk.value = null
-    val subscribed = subscriptions.value.any { it.creatorName.equals(a.item.creator, true) }
-    if (!subscribed) toggleSubscription(a.item)
-    val app = getApplication<android.app.Application>()
-    com.example.data.SmartDownloads.init(app)
-    com.example.data.SmartDownloads.update(app, com.example.data.SmartDownloads.settings.value.copy(enabled = true))
-    com.example.data.SmartDownloadJob.schedule(app)
-    bingeToast("Following ${a.item.creator}. New videos download by themselves")
-  }
-
-  /** "It is a series": search with the name the user typed. */
-  fun bingeSearchAs(name: String) {
-    val a = _bingeAsk.value ?: return
-    val plan = a.plan ?: BingePlan(false, "next", 1, "Best", false)
-    _bingeAsk.value = a.copy(stage = "choose")
-    bingeStart(plan, name.trim())
-  }
-
-  fun bingeConfirmDownload() {
-    val a = _bingeAsk.value ?: return
-    _bingeAsk.value = null
-    val plan = a.plan ?: return
-    bingeEnqueue(a.seriesId ?: return, titleCase(a.show), a.toDownload, plan.quality, plan.wifiOnly)
-  }
-
-  data class BingeFound(val episodes: List<PlexoMediaItem>, val unsure: List<PlexoMediaItem>, val show: String, val lecture: Boolean)
-
-  private fun sortEpisodes(list: List<PlexoMediaItem>): List<PlexoMediaItem> {
-    val all = list.distinctBy { it.id }
-    val numbered = all.filter { com.example.study.Series.episodeOf(it.title) != null }
-    if (numbered.size < 2 || numbered.size < all.size * 0.7) return all
-    val eps = numbered.associateWith { com.example.study.Series.episodeOf(it.title)!! }
-    // Numbers that carry on across seasons (#25 starts Season 2): order by number alone.
-    val bySeason = eps.values.groupBy { it.season }
-    val continuous = bySeason.size > 1 && bySeason.entries.sortedBy { it.key }.zipWithNext()
-      .all { (x, y) -> x.value.maxOf { it.number } < y.value.minOf { it.number } }
-    val noSeasonWords = bySeason.size == 1
-    return if (continuous || noSeasonWords) numbered.sortedBy { eps[it]!!.number }.distinctBy { eps[it]!!.number }
-    else numbered.sortedWith(compareBy({ eps[it]!!.season }, { eps[it]!!.number })).distinctBy { eps[it] }
-  }
-
-  private suspend fun sortSeries(id: String) {
-    val entries = dao.getPlaylistEntries(id).sortedWith(compareBy({ it.sortOrder }, { it.rowId }))
-    val numbered = entries.filter { com.example.study.Series.episodeOf(it.title) != null }
-      .sortedWith(compareBy({ com.example.study.Series.episodeOf(it.title)?.season ?: 1 }, { com.example.study.Series.episodeOf(it.title)?.number ?: 0 }))
-    val ordered = numbered + entries.filter { com.example.study.Series.episodeOf(it.title) == null }
-    ordered.forEachIndexed { i, e -> if (e.sortOrder != i) dao.setPlaylistEntryOrder(e.rowId, i) }
-  }
-
-  /**
-   * Finds a series' episodes, most trusted first: the uploader's own playlist, then the same channel,
-   * then (asked first) missing episodes from other channels in the same language.
-   */
-  private suspend fun bingeFind(seed: PlexoMediaItem, nameOverride: String?, rejected: Set<String> = emptySet(), rejectedChannels: Set<String> = emptySet()): BingeFound {
-    val BB = com.example.core.BingeBuddy
-    val S = com.example.study.Series
-    val plugins = pluginRepo.plugins.value
-    val show = nameOverride?.takeIf { it.isNotBlank() } ?: S.showName(seed.title)
-    val override = nameOverride?.takeIf { it.isNotBlank() }
-    val hasNumber = S.episodeOf(seed.title) != null
-    fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
-    fun sameChannel(it: PlexoMediaItem) = norm(it.creator) == norm(seed.creator)
-    fun ok(it: PlexoMediaItem) = it.id !in rejected && norm(it.creator) !in rejectedChannels.map { c -> norm(c) }
-    val found = LinkedHashMap<String, PlexoMediaItem>()
-    found[seed.id] = seed
-    // A song or music video with no episode number is never a series.
-    if (override == null && !hasNumber && S.looksLikeSong(seed.title)) return BingeFound(listOf(seed), emptyList(), show, false)
-    val showWords = S.words(show)
-    fun nameFits(title: String): Boolean {
-      val w = S.words(title)
-      if (showWords.isEmpty() || w.isEmpty()) return false
-      return showWords.count { it in w }.toFloat() / showWords.size >= 0.6f
-    }
-    /** A playlist is a series only when most videos are numbered episodes (or its name says so), never songs. */
-    fun isSeriesList(name: String, items: List<PlexoMediaItem>): Boolean {
-      if (items.size < 2) return false
-      val numbered = items.count { S.episodeOf(it.title) != null }
-      val songs = items.count { S.looksLikeSong(it.title) && S.episodeOf(it.title) == null }
-      if (songs * 2 >= items.size) return false
-      return numbered * 2 >= items.size || Regex("""(?i)\b(season|episodes?|series|anime|course|lectures?)\b""").containsMatchIn(name)
-    }
-    // 1. The uploader's own playlists (Season 1, Season 2…): the most complete list.
-    var fromPlaylist = false
-    val channelLists = runCatching { sandboxEngine.ytChannelPlaylists(seed.creator, seed.creatorUrl) }.getOrDefault(emptyList())
-    val searchedLists = runCatching { sandboxEngine.ytPlaylistSearch("$show ${seed.creator}") }.getOrDefault(emptyList())
-      .filter { norm(it.channel) == norm(seed.creator) }
-    val candidates = (channelLists + searchedLists).distinctBy { it.url }
-      .filter { nameFits(it.name) || override != null && S.words(it.name).containsAll(S.words(override)) }
-      .take(6)
-    for (pl in candidates) {
-      val items = runCatching { sandboxEngine.ytPlaylist(plugins, pl.url) }.getOrDefault(emptyList())
-      if (!isSeriesList(pl.name, items)) continue
-      val good = items.filter { ok(it) && (it.id.takeLast(11) == seed.id.takeLast(11) || BB.accept(seed, it, override, needNumber = false)) }
-      if (good.size >= 2) {
-        good.forEach { if (it.id.takeLast(11) != seed.id.takeLast(11)) found.putIfAbsent(it.id, it) }
-        fromPlaylist = true
-      }
-    }
-    // 2. The same channel's uploads (only for numbered episodes, or a name the user typed).
-    if (hasNumber || override != null) {
-      val queries = listOf("$show ${seed.creator}", "$show episode", show).distinct()
-      for (q in queries) {
-        val pager = com.example.plugins.NewPipeYouTubeBridge.SearchPager(q)
-        for (round in 0 until 3) {
-          val page = runCatching { sandboxEngine.ytPagerNext(plugins, pager) }.getOrDefault(emptyList())
-          page.filter { ok(it) && (sameChannel(it) || override != null) && BB.accept(seed, it, override, needNumber = true) }
-            .forEach { found.putIfAbsent(it.id, it) }
-          if (page.isEmpty() || pager.finished) break
-        }
-      }
-    }
-    fun missingOf(list: List<PlexoMediaItem>): List<com.example.study.Series.Ep> {
-      val eps = list.mapNotNull { S.episodeOf(it.title) }
-      val bySeason = eps.groupBy { it.season }
-      // Numbers that carry on across seasons (#25 starts Season 2): one range for all.
-      val continuous = bySeason.size > 1 && bySeason.entries.sortedBy { it.key }.zipWithNext().all { (a, b) -> (a.value.maxOf { it.number }) < (b.value.minOf { it.number }) }
-      return if (continuous) {
-        val have = eps.map { it.number }.toSet()
-        val lo = 1
-        val hi = have.maxOrNull() ?: 0
-        if (hi > 300) emptyList() else (lo..hi).filter { it !in have }.map { n ->
-          val s = bySeason.entries.sortedBy { it.key }.lastOrNull { e -> e.value.minOf { it.number } <= n }?.key ?: 1
-          com.example.study.Series.Ep(s, n)
-        }
-      } else bySeason.flatMap { (s, l) ->
-        val have = l.map { it.number }.toSet()
-        val hi = have.maxOrNull() ?: 0
-        if (hi > 300) emptyList() else (1..hi).filter { it !in have }.map { com.example.study.Series.Ep(s, it) }
-      }
-    }
-    // 3. Gaps: look for each missing number on the same channel first.
-    if (hasNumber || fromPlaylist) {
-      val gaps = missingOf(found.values.toList()).take(15)
-      for (m in gaps) {
-        val q = "$show ${if (m.season > 1) "season ${m.season} " else ""}episode ${m.number} ${seed.creator}"
-        val page = runCatching { sandboxEngine.ytPagerNext(plugins, com.example.plugins.NewPipeYouTubeBridge.SearchPager(q)) }.getOrDefault(emptyList())
-        page.firstOrNull { ok(it) && sameChannel(it) && S.episodeOf(it.title)?.number == m.number && BB.accept(seed, it, override) }
-          ?.let { found.putIfAbsent(it.id, it) }
-      }
-    }
-    var episodes = sortEpisodes(found.values.toList())
-    val unsure = ArrayList<PlexoMediaItem>()
-    // Only one or two matches, with no playlist to confirm them: the user picks.
-    if (!fromPlaylist && override == null && episodes.size in 2..3) {
-      unsure += episodes.filter { it.id != seed.id }
-      episodes = listOf(seed)
-    }
-    // 4. Still missing: other channels, same show, language and number (always asked first).
-    if ((hasNumber || fromPlaylist) && BB.otherChannels.value && episodes.size >= 2) {
-      for (m in missingOf(episodes).take(5)) {
-        val q = if (m.season > 1) "$show season ${m.season} episode ${m.number}" else "$show episode ${m.number}"
-        val page = runCatching { sandboxEngine.ytPagerNext(plugins, com.example.plugins.NewPipeYouTubeBridge.SearchPager(q)) }.getOrDefault(emptyList())
-        page.firstOrNull { ok(it) && !sameChannel(it) && S.episodeOf(it.title)?.number == m.number && BB.accept(seed, it, override) }?.let { unsure += it }
-      }
-    }
-    return BingeFound(episodes, unsure.distinctBy { it.id }, show, S.isLecture(seed.title))
-  }
-
-  /** Saves the series in the Library (or adds to the one already there). */
-  private suspend fun bingeSave(seed: PlexoMediaItem, show: String, eps: List<PlexoMediaItem>, plan: BingePlan, lecture: Boolean): String {
-    val name = titleCase(show)
-    val existing = playlists.value.firstOrNull { isSeriesPlaylist(it) && it.name.equals(name, true) && it.smartRule?.endsWith(":" + seed.creator) == true }
-    val id = existing?.id ?: "series_${java.util.UUID.randomUUID()}"
-    if (existing == null) {
-      dao.insertPlaylist(
-        com.example.data.PlaylistEntity(id = id, name = name, isSmart = false, smartRule = "series:${if (lecture) "lecture" else "show"}:${seed.creator}")
-      )
-    }
-    val have = dao.getPlaylistEntries(id).map { it.mediaId }.toSet()
-    val c = com.example.core.BingeBuddy.cfg(id)
-    eps.filter { it.id !in have && it.id !in c.rejected }.forEach { libraryRepo.addToPlaylist(id, it) }
-    if (existing != null) sortSeries(id)
-    com.example.core.BingeBuddy.saveCfg(
-      id,
-      c.copy(
-        mode = if (plan.download) plan.mode else "save",
-        n = plan.n, quality = plan.quality, wifiOnly = plan.wifiOnly,
-        language = com.example.core.BingeBuddy.langTags(seed.title).joinToString(",")
-      )
-    )
-    val gaps = com.example.study.Series.gaps(eps.map { it.title })
-    val msg = "Saved \"$name\": ${eps.size} episodes" + if (gaps.isNotEmpty()) " (${gaps.size} not found yet)" else ""
-    _libraryStatusMessage.value = msg
-    bingeToast(msg)
-    return id
-  }
-
-  /** Downloads what was chosen: next N, previous and next N, or everything from episode 1. */
-  private fun bingeDownloadPlan(id: String, name: String, seed: PlexoMediaItem, plan: BingePlan) {
-    if (!plan.download) return
-    if (plan.mode == "new") { bingeToast("New episodes of \"$name\" will download as they come out"); return }
-    viewModelScope.launch {
-      kotlinx.coroutines.delay(400)
-      val eps = dao.getPlaylistEntries(id).sortedWith(compareBy({ it.sortOrder }, { it.rowId })).map { it.toMediaItem() }
-      val seedEp = com.example.study.Series.episodeOf(seed.title)
-      val idx = eps.indexOfFirst { it.id == seed.id }.takeIf { it >= 0 }
-        ?: eps.indexOfFirst { seedEp != null && com.example.study.Series.episodeOf(it.title) == seedEp }.coerceAtLeast(0)
-      val have = downloadedOrQueued()
-      val n = plan.n.coerceAtLeast(1)
-      val list = when (plan.mode) {
-        "start" -> eps
-        "around" -> eps.subList((idx - n).coerceAtLeast(0), idx) + eps.drop(idx + 1).take(n)
-        else -> eps.drop(idx + 1).take(n)
-      }.filter { it.id !in have }
-      when {
-        list.isEmpty() -> bingeToast(if (idx >= eps.lastIndex) "You're on the latest episode. New ones download when they come out" else "Those episodes are already downloaded")
-        list.size > 3 -> _bingeAsk.value = BingeAsk(seed, "confirm", show = name, plan = plan, seriesId = id, toDownload = list)
-        else -> bingeEnqueue(id, name, list, plan.quality, plan.wifiOnly)
-      }
-    }
-  }
-
-  private fun bingeEnqueue(id: String, name: String, list: List<PlexoMediaItem>, quality: String, wifi: Boolean, quiet: Boolean = false) {
-    if (list.isEmpty()) return
-    val numbers = list.mapIndexed { i, it -> it.id to (com.example.study.Series.episodeOf(it.title)?.number ?: (i + 1)) }.toMap()
-    downloadPlaylist(name, "series:$id", list, quality, wifiOnly = wifi || com.example.core.BingeBuddy.wifiOnly.value, quiet = true, numbers = numbers)
-    if (quiet) return
-    val what = if (list.size == 1) com.example.core.BingeBuddy.label(list[0].title).ifBlank { "1 episode" } else "${list.size} episodes"
-    val size = com.example.core.BingeBuddy.sizeLabel(com.example.core.BingeBuddy.estimateBytes(list, quality))
-    val wait = when {
-      com.example.core.BingeBuddy.chargingOnly.value -> " (when charging)"
-      wifi || com.example.core.BingeBuddy.wifiOnly.value -> " (on Wi-Fi)"
-      else -> ""
-    }
-    bingeToast("Downloading $what of \"$name\" · about $size$wait")
-  }
-
-  /** An episode was finished: download the next ones, delete the watched ones (if chosen). */
-  private fun bingeAfterEpisode(ended: PlexoMediaItem) {
-    val pl = seriesOf(ended.id) ?: return
-    val c = com.example.core.BingeBuddy.cfg(pl.id)
-    val entries = seriesEntries(pl.id)
-    val idx = entries.indexOfFirst { it.mediaId == ended.id }
-    if (idx < 0) return
-    viewModelScope.launch {
-      if (c.downloads && c.mode != "new" && com.example.core.Features.DOWNLOADS) {
-        val have = downloadedOrQueued()
-        val wanted = entries.drop(idx + 1).take(c.n.coerceAtLeast(1)).map { it.toMediaItem() }.filter { it.id !in have }
-        if (wanted.isNotEmpty()) bingeEnqueue(pl.id, pl.name, wanted, c.quality, c.wifiOnly)
-      }
-      if (com.example.core.BingeBuddy.autoDelete.value) {
-        val watched = watchedIds() + ended.id
-        val before = entries.take(idx).map { it.mediaId }.filter { it in watched }.toSet()
-        downloads.value.filter { it.mediaId in before && it.status == "COMPLETED" && it.seriesKey == "series:${pl.id}" }
-          .forEach { downloadEngine.deleteDownload(it) }
-      }
-    }
-  }
-
-  /** Home's "Pick up where you left off" row, and which episodes are downloaded. */
-  private fun watchBingeHome() {
-    viewModelScope.launch {
-      combine(playlists, allPlaylistEntries, history, downloads) { pls, entries, hist, dls ->
-        val done = dls.filter { it.status == "COMPLETED" }.mapTo(HashSet()) { it.mediaId }
-        com.example.core.BingeBuddy.downloaded.value = done
-        val finished = hist.filter { it.isFinished }.mapTo(HashSet()) { it.mediaId }
-        val recent = hist.mapIndexed { i, h -> h.mediaId to i }.toMap()
-        pls.filter { isSeriesPlaylist(it) }.mapNotNull { pl ->
-          val list = entries.filter { it.playlistId == pl.id }.sortedWith(compareBy({ it.sortOrder }, { it.rowId }))
-          val lastWatched = list.indexOfLast { it.mediaId in finished }
-          if (lastWatched < 0 || lastWatched >= list.lastIndex) return@mapNotNull null
-          val next = list[lastWatched + 1]
-          val lecture = pl.smartRule?.startsWith("series:lecture") == true
-          val order = list.mapNotNull { recent[it.mediaId] }.minOrNull() ?: Int.MAX_VALUE
-          order to com.example.core.BingeBuddy.NextUp(
-            pl.id, pl.name, next.toMediaItem(),
-            com.example.core.BingeBuddy.label(next.title, lecture).ifBlank { "Next" },
-            next.mediaId in done,
-            list.drop(lastWatched + 1).map { it.toMediaItem() }
-          )
-        }.sortedBy { it.first }.map { it.second }.take(10)
-      }.collect { com.example.core.BingeBuddy.homeRow.value = it }
-    }
-    com.example.core.BingeBuddy.actions = object : com.example.core.BingeBuddy.Actions {
-      override fun removeWrong(seriesId: String, mediaId: String) = bingeRemoveWrong(seriesId, mediaId)
-      override fun downloadSeason(seriesId: String, season: Int) = bingeDownloadSeason(seriesId, season)
-      override fun setSeriesQuality(seriesId: String, quality: String) = com.example.core.BingeBuddy.updateCfg(seriesId) { it.copy(quality = quality) }
-      override fun setSeriesWifi(seriesId: String, on: Boolean) = com.example.core.BingeBuddy.updateCfg(seriesId) { it.copy(wifiOnly = on) }
-      override fun findAgain(seriesId: String) = bingeFindAgain(seriesId)
-    }
-  }
-
-  /** "Wrong video? Remove": out of the series, and never picked again (nor that channel, if it was another one). */
-  fun bingeRemoveWrong(seriesId: String, mediaId: String) {
-    viewModelScope.launch {
-      val pl = playlists.value.firstOrNull { it.id == seriesId } ?: return@launch
-      val entry = dao.getPlaylistEntries(seriesId).firstOrNull { it.mediaId == mediaId } ?: return@launch
-      libraryRepo.removePlaylistEntry(entry.rowId)
-      val channel = pl.smartRule?.substringAfter("series:")?.substringAfter(':').orEmpty()
-      com.example.core.BingeBuddy.updateCfg(seriesId) { c ->
-        c.copy(
-          rejected = c.rejected + mediaId,
-          rejectedChannels = if (!entry.creator.equals(channel, true)) c.rejectedChannels + entry.creator else c.rejectedChannels
-        )
-      }
-      downloads.value.firstOrNull { it.mediaId == mediaId && it.seriesKey == "series:$seriesId" }?.let { downloadEngine.deleteDownload(it) }
-      bingeToast("Removed. Binge Buddy won't pick it again")
-    }
-  }
-
-  /** Season pack: every episode of one season, quality asked first. */
-  fun bingeDownloadSeason(seriesId: String, season: Int) {
-    val pl = playlists.value.firstOrNull { it.id == seriesId } ?: return
-    val have = downloadedOrQueued()
-    val items = seriesEntries(seriesId).filter { (com.example.study.Series.episodeOf(it.title)?.season ?: 1) == season }
-      .map { it.toMediaItem() }.filter { it.id !in have }
-    if (items.isEmpty()) { bingeToast("Season $season is already downloaded"); return }
-    val c = com.example.core.BingeBuddy.cfg(seriesId)
-    com.example.ui.components.DownloadAsk.ask("Download Season $season", items) { q -> bingeEnqueue(seriesId, pl.name, items, q, c.wifiOnly) }
-  }
-
-  /** Looks for episodes again (e.g. after removing wrong ones). */
-  fun bingeFindAgain(seriesId: String) {
-    val pl = playlists.value.firstOrNull { it.id == seriesId } ?: return
-    val entries = seriesEntries(seriesId)
-    val seed = entries.firstOrNull()?.toMediaItem() ?: return
-    val c = com.example.core.BingeBuddy.cfg(seriesId)
-    viewModelScope.launch {
-      bingeToast("Binge Buddy is looking for more episodes…")
-      val r = bingeFind(seed, null, c.rejected, c.rejectedChannels)
-      val have = entries.map { it.mediaId }.toSet()
-      val fresh = r.episodes.filter { it.id !in have }
-      fresh.forEach { libraryRepo.addToPlaylist(seriesId, it) }
-      kotlinx.coroutines.delay(300)
-      sortSeries(seriesId)
-      bingeToast(if (fresh.isEmpty()) "No new episodes found for \"${pl.name}\"" else "Added ${fresh.size} episode" + (if (fresh.size == 1) "" else "s") + " to \"${pl.name}\"")
-    }
-  }
-
-  /** New-episode check, at most twice a day: adds new uploads to each series, downloads them if chosen, and says so. */
-  private fun checkNewEpisodes() {
-    viewModelScope.launch {
-      kotlinx.coroutines.delay(20_000)
-      if (!com.example.core.Bloom.bingeBuddy.value) return@launch
-      val now = System.currentTimeMillis()
-      if (now - com.example.core.Bloom.lastEpisodeCheck < 12 * 3_600_000L) return@launch
-      com.example.core.Bloom.lastEpisodeCheck = now
-      val series = libraryRepo.playlists.first().filter { isSeriesPlaylist(it) }.take(8)
-      val entries = libraryRepo.allPlaylistEntries.first()
-      val news = ArrayList<String>()
-      for (pl in series) {
-        val have = entries.filter { it.playlistId == pl.id }.sortedWith(compareBy({ it.sortOrder }, { it.rowId }))
-        val seed = have.lastOrNull()?.toMediaItem() ?: continue
-        val c = com.example.core.BingeBuddy.cfg(pl.id)
-        val channel = pl.smartRule!!.substringAfter("series:").substringAfter(':')
-        val maxEp = have.mapNotNull { com.example.study.Series.episodeOf(it.title) }.maxWithOrNull(compareBy({ it.season }, { it.number })) ?: continue
-        val pager = com.example.plugins.NewPipeYouTubeBridge.SearchPager("${pl.name} $channel")
-        val page = runCatching { sandboxEngine.ytPagerNext(pluginRepo.plugins.value, pager) }.getOrDefault(emptyList())
-        val ids = have.map { it.mediaId }.toSet()
-        val fresh = page.filter {
-          it.id !in ids && it.id !in c.rejected && it.creator.equals(channel, true) && com.example.core.BingeBuddy.accept(seed, it) &&
-            com.example.study.Series.episodeOf(it.title)?.let { e -> e.season > maxEp.season || (e.season == maxEp.season && e.number > maxEp.number) } == true
-        }.sortedWith(compareBy({ com.example.study.Series.episodeOf(it.title)?.season ?: 1 }, { com.example.study.Series.episodeOf(it.title)?.number ?: 0 }))
-          .distinctBy { com.example.study.Series.episodeOf(it.title) }
-        if (fresh.isEmpty()) continue
-        fresh.forEach { libraryRepo.addToPlaylist(pl.id, it) }
-        val lecture = pl.smartRule?.startsWith("series:lecture") == true
-        val label = fresh.joinToString(", ") { com.example.core.BingeBuddy.label(it.title, lecture) }
-        // New episodes download by themselves when the series downloads (or follows new releases).
-        val dl = c.downloads && com.example.core.Features.DOWNLOADS && (c.mode == "new" || c.mode == "start" ||
-          have.indexOfLast { it.mediaId in watchedIds() } >= have.lastIndex - c.n)
-        if (dl) bingeEnqueue(pl.id, pl.name, fresh.filter { it.id !in downloadedOrQueued() }.take(if (c.mode == "next" || c.mode == "around") c.n else 50), c.quality, c.wifiOnly, quiet = true)
-        news += "${pl.name}: $label is out" + if (dl) " · downloading" else ""
-      }
-      if (news.isNotEmpty()) {
-        _libraryStatusMessage.value = "New episodes · " + news.joinToString(" · ")
-        if (com.example.core.BingeBuddy.notify.value) com.example.core.BingeNotify.newEpisodes(getApplication(), news)
-      }
-    }
   }
 
   /** From the home-screen widget: carry on this video where it stopped. */
@@ -2979,7 +1898,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
   private fun isSong(i: PlexoMediaItem): Boolean {
     if (i.kind == MediaKind.SHORT) return false
     val music = setOf("music", "bollywood", "punjabi", "devotional", "lofi", "dance")
-    val c = com.example.reco.Reco.features(i).concepts
+    val c = emptyList<String>()
     val len = i.durationMs / 1000
     return c.any { it in music } || (len in 90..600 && Regex("song|lyric|audio|official|video song|गाना|गीत", RegexOption.IGNORE_CASE).containsMatchIn(i.title))
   }
@@ -2993,7 +1912,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
         if (idx < size - 2) return@collect
         val inQueue = st.queue.map { it.id }.toSet()
         val picks = st.relatedItems
-          .filter { it.id !in inQueue && it.id !in radioPlayed && isSong(it) && !com.example.reco.Reco.isBlocked(it) }
+          .filter { it.id !in inQueue && it.id !in radioPlayed && isSong(it) }
           .distinctBy { it.title.lowercase().take(24) }
           .take(4)
         picks.forEach { playerManager.addToQueue(it); radioPlayed.add(it.id) }
@@ -3498,10 +2417,27 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
     _pendingInstallManifest.value = null
   }
 
+  val installedAllPlugins: StateFlow<List<InstalledPlugin>> = pluginRepo.installedAll
+  val adultSourcesEnabled: StateFlow<Boolean> = pluginRepo.adultSourcesEnabled
+
+  fun setAdultSourcesEnabled(enabled: Boolean) {
+    pluginRepo.setAdultSourcesEnabled(enabled)
+    feedPages.clear()
+    _pluginFeedItems.value = emptyList()
+    refreshPluginFeeds(userInitiated = true)
+  }
+
   fun setPluginEnabled(pluginId: String, enabled: Boolean) {
     viewModelScope.launch {
       pluginRepo.setPluginEnabled(pluginId, enabled)
-      refreshPluginFeeds()
+      if (enabled && pluginId in _hiddenFeedSources.value) {
+        val next = _hiddenFeedSources.value - pluginId
+        _hiddenFeedSources.value = next
+        feedPrefs.edit().putStringSet("hidden_sources", next).apply()
+      }
+      feedPages.clear()
+      _pluginFeedItems.value = emptyList()
+      refreshPluginFeeds(userInitiated = true)
     }
   }
 
@@ -3794,18 +2730,15 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
   // ---- Recommendation actions ----
 
   fun notInterested(item: PlexoMediaItem) {
-    com.example.reco.Reco.notInterested(item)
     _libraryStatusMessage.value = "Got it. You'll see fewer videos like this."
   }
 
   fun dontRecommendChannel(item: PlexoMediaItem) {
     if (item.creator.isBlank()) return
-    com.example.reco.Reco.block(item.creator, "channel", 0)
     _libraryStatusMessage.value = "You won't be recommended ${item.creator} again."
   }
 
   fun dislikeCurrent() {
-    playerUiState.value.currentItem?.let { com.example.reco.Reco.disliked(it) }
   }
 
   /** Plays a video or song stored on the phone (picked in Settings, or opened with Cinora). */
@@ -3854,7 +2787,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
 
   /** Watch later is a playlist of its own, made the first time it's used. */
   fun watchLater(item: PlexoMediaItem) {
-    com.example.reco.Reco.saved(item)
     viewModelScope.launch {
       var wl = playlists.value.firstOrNull { it.name.equals("Watch later", ignoreCase = true) }
       if (wl == null) {
@@ -3877,7 +2809,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun moreLikeThis(item: PlexoMediaItem) {
-    com.example.reco.Reco.moreLikeThis(item)
     _libraryStatusMessage.value = "Got it. More videos like this coming up."
   }
 
@@ -3890,272 +2821,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   /** Downloads a single video at the usual quality. */
-  // ================= Study mode (Experimental Lab) =================
-
-  private val _studyLoading = MutableStateFlow(false)
-  val studyLoading: StateFlow<Boolean> = _studyLoading.asStateFlow()
-  private val _studyResults = MutableStateFlow<List<com.example.study.StudyGroup>>(emptyList())
-  val studyResults: StateFlow<List<com.example.study.StudyGroup>> = _studyResults.asStateFlow()
-  private val _studyMessage = MutableStateFlow<String?>(null)
-  val studyMessage: StateFlow<String?> = _studyMessage.asStateFlow()
-  /** Videos opened from Study mode: while one of these plays, Focus mode applies. */
-  private val _studyIds = MutableStateFlow<Set<String>>(emptySet())
-  val studyIds: StateFlow<Set<String>> = _studyIds.asStateFlow()
-  private var studyJob: kotlinx.coroutines.Job? = null
-
-  private fun initStudyMode() {
-    val app = getApplication<Application>()
-    com.example.study.StudyPrefs.init(app)
-    com.example.study.StudyFeatures.init(app)
-    com.example.study.StudyProgress.init(app)
-    // The exam and course lists (about 90 KB of JSON) are read off the main thread, so they never slow startup.
-    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { com.example.study.StudyData.load(app) }
-    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-      kotlinx.coroutines.delay(20_000)
-      if (com.example.study.StudyPrefs.enabled.value) runCatching { com.example.study.StudyData.refresh(app, searchHttp) }
-    }
-    watchStudyProgress()
-    if (com.example.core.Features.CLEAN_BOARD) {
-      com.example.study.BoardStore.load(app)
-      com.example.study.CleanBoardModel.refresh(app)
-    }
-    // Followed courses: new lectures arrive in the Library while the app is open (checked every 6 hours).
-    viewModelScope.launch {
-      kotlinx.coroutines.delay(15_000)
-      while (true) {
-        if (com.example.study.StudyPrefs.enabled.value) runCatching { checkFollowedCourses() }
-        kotlinx.coroutines.delay(6 * 3600_000L)
-      }
-    }
-  }
-
-  private fun youtubeManifest() =
-    (pluginRepo.plugins.value.firstOrNull { it.manifest.engineType == PluginEngineType.YOUTUBE }
-      ?: pluginRepo.plugins.value.firstOrNull { it.manifest.id.contains("youtube") })?.manifest
-
-  fun clearStudyMessage() { _studyMessage.value = null }
-
-  /** Which chapter the last search was for: lectures opened from it tick that chapter when finished. */
-  private var lastStudyTag = ""
-  private val studyTags = java.util.concurrent.ConcurrentHashMap<String, String>()
-  private val _openStudy = MutableStateFlow(0L)
-  /** Changes when something asks for the Study screen to open (Explain it differently). */
-  val openStudy: StateFlow<Long> = _openStudy.asStateFlow()
-
-  fun studySearch(ask: com.example.study.StudyAsk) {
-    val f = com.example.study.StudyPrefs.filters.value
-    lastStudyTag =
-      when (ask) {
-        is com.example.study.StudyAsk.School -> if (ask.chapter.isNotBlank()) "${f.klass}|${ask.subject}|${ask.chapter}" else ""
-        is com.example.study.StudyAsk.Competitive -> if (ask.topic.isNotBlank()) "${ask.exam}|${ask.subject}|${ask.topic}" else ""
-        else -> ""
-      }
-    val manifest = youtubeManifest() ?: run { _studyMessage.value = "YouTube isn't ready yet. Try again in a moment."; return }
-    studyJob?.cancel()
-    studyJob = viewModelScope.launch {
-      _studyLoading.value = true
-      _studyResults.value = emptyList()
-      val res = runCatching { com.example.study.StudyEngine.search(ask, com.example.study.StudyPrefs.filters.value, manifest, searchHttp) }
-      _studyResults.value = res.getOrDefault(emptyList())
-      if (res.isFailure) _studyMessage.value = "Couldn't search right now. Check the connection and try again."
-      else if (_studyResults.value.isEmpty()) _studyMessage.value = "No lectures matched. Try another chapter, or set language to Any."
-      _studyLoading.value = false
-    }
-  }
-
-  /** Plays lectures from Study mode (Focus mode then applies to them). */
-  fun playFromStudy(items: List<PlexoMediaItem>, index: Int) {
-    if (items.isEmpty()) return
-    _studyIds.value = _studyIds.value + items.map { it.id }
-    if (lastStudyTag.isNotBlank()) items.forEach { studyTags.putIfAbsent(it.id, lastStudyTag) }
-    playQueueWithResume(items, index)
-  }
-
-  /** Explain it differently: other teachers on the same topic, shown in Study mode. */
-  fun explainDifferently(item: PlexoMediaItem) {
-    lastStudyTag = studyTags[item.id].orEmpty()
-    studySearch(com.example.study.StudyAsk.Differently(item.title, item.creator))
-    _openStudy.value = System.nanoTime()
-  }
-
-  /** Doubt marker: a note that says "❓ Doubt" at this second. */
-  fun markDoubt(item: PlexoMediaItem, positionMs: Long, text: String = "") {
-    viewModelScope.launch { libraryRepo.addVideoNote(item, positionMs, "❓ Doubt" + if (text.isNotBlank()) ": $text" else "") }
-  }
-
-  /** Is this video a study lecture (opened from Study mode)? */
-  fun isStudyVideo(id: String?): Boolean = id != null && id in _studyIds.value
-
-  private fun watchStudyProgress() {
-    val F = com.example.study.StudyFeatures
-    // Minutes studied and finished lectures: counted while a study lecture plays.
-    viewModelScope.launch {
-      var seconds = 0
-      while (true) {
-        kotlinx.coroutines.delay(10_000)
-        if (!com.example.study.StudyPrefs.enabled.value) continue
-        val st = playerUiState.value
-        val item = st.currentItem ?: continue
-        if (item.id !in _studyIds.value) continue
-        if (st.isPlaying) {
-          seconds += 10
-          if (seconds >= 60) { seconds -= 60; com.example.study.StudyProgress.addMinute() }
-        }
-        if (st.durationMs > 120_000 && st.positionMs >= st.durationMs * 0.8) {
-          com.example.study.StudyProgress.finished(item.id, item.title, if (F.isOn("tracker")) studyTags[item.id].orEmpty() else "")
-        }
-      }
-    }
-    // Distraction meter and Skip the fluff, on every change of video.
-    viewModelScope.launch {
-      var prev: PlexoMediaItem? = null
-      playerUiState.map { it.currentItem }.distinctUntilChanged { a, b -> a?.id == b?.id }.collect { item ->
-        val p = prev
-        if (p != null && p.id in _studyIds.value && item != null && item.id !in _studyIds.value && F.isOn("distraction") &&
-          lastPos[p.id].let { it == null || it.second <= 0 || it.first < it.second * 0.8 }
-        ) com.example.study.StudyProgress.addDistraction()
-        val study = item != null && item.id in _studyIds.value
-        playerManager.setStudySkip(if (study && F.isOn("fluff")) setOf("intro", "selfpromo", "interaction") else emptySet())
-        prev = item
-      }
-    }
-    viewModelScope.launch {
-      playerUiState.collect { st -> st.currentItem?.let { if (it.id in _studyIds.value && st.positionMs > 0) lastPos[it.id] = st.positionMs to st.durationMs } }
-    }
-    // Pomodoro: the lecture pauses when study time ends; a break follows.
-    viewModelScope.launch {
-      com.example.study.StudyPomodoro.endMs.collectLatest { end ->
-        if (end <= 0L) return@collectLatest
-        val phase = com.example.study.StudyPomodoro.phase.value
-        kotlinx.coroutines.delay((end - System.currentTimeMillis()).coerceAtLeast(0L))
-        if (com.example.study.StudyPomodoro.endMs.value != end) return@collectLatest
-        if (phase == "study") {
-          playerManager.pauseIfPlaying()
-          _togetherNotice.value = "☕ Time for a 5-minute break. The lecture is paused."
-          com.example.study.StudyPomodoro.start("break", 5)
-        } else {
-          com.example.study.StudyPomodoro.stop()
-          _togetherNotice.value = "📚 Break over. Tap play to carry on."
-        }
-      }
-    }
-  }
-  private val lastPos = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
-
-  /** Opens a course (playlist): all its lectures, in order, from the chosen one. */
-  fun playStudyCourse(url: String, name: String) {
-    val manifest = youtubeManifest() ?: return
-    viewModelScope.launch {
-      _studyMessage.value = "Opening \"$name\"…"
-      val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        com.example.plugins.NewPipeYouTubeBridge.playlistItems(url, manifest, searchHttp)
-      }
-      if (items.isEmpty()) { _studyMessage.value = "This course couldn't be opened."; return@launch }
-      _studyMessage.value = null
-      // Binge Buddy: in lecture order, starting at the first lecture not finished yet.
-      val ordered = if (com.example.study.StudyFeatures.isOn("binge")) com.example.study.LectureOrder.sort(items) { it.title } else items
-      val finished = history.value.filter { it.isFinished }.map { it.mediaId }.toSet() + com.example.study.StudyProgress.done.value.map { it.id }
-      val start = ordered.indexOfFirst { it.id !in finished }.let { if (it < 0) 0 else it }
-      playFromStudy(ordered, start)
-    }
-  }
-
-  /** Plays a lecture saved by id (revision list, syllabus tracker). */
-  fun playStudyById(id: String, title: String) {
-    val yt = pluginRepo.plugins.value.firstOrNull { it.manifest.engineType == PluginEngineType.YOUTUBE } ?: return
-    val vid = id.takeLast(11)
-    playFromStudy(
-      listOf(
-        PlexoMediaItem(
-          id = id,
-          uri = "youtube://$vid",
-          title = title.ifBlank { "Lecture" },
-          creator = "",
-          kind = MediaKind.VIDEO,
-          thumbnailPath = "https://i.ytimg.com/vi/$vid/hqdefault.jpg",
-          sourceLabel = yt.manifest.name,
-          pluginId = yt.manifest.id
-        )
-      ),
-      0
-    )
-  }
-
-  /** Audio revision: the course plays as sound only. */
-  fun listenToCourse(url: String, name: String) {
-    com.example.player.AudioOnly.set(true)
-    playStudyCourse(url, name)
-  }
-
-  /** Offline study pack: the whole course downloaded at one quality. */
-  fun downloadCourse(url: String, name: String, quality: String) {
-    val manifest = youtubeManifest() ?: return
-    viewModelScope.launch {
-      _studyMessage.value = "Getting every lecture in \"$name\"…"
-      val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        com.example.plugins.NewPipeYouTubeBridge.playlistItems(url, manifest, searchHttp)
-      }
-      if (items.isEmpty()) { _studyMessage.value = "This course couldn't be opened."; return@launch }
-      downloadPlaylist("📚 $name", url, com.example.study.LectureOrder.sort(items) { it.title }, quality)
-      _studyMessage.value = "Downloading ${items.size} lectures at $quality. See Downloads."
-    }
-  }
-
-  /** "Follow course": the course goes into the Library now, and new lectures follow automatically. */
-  fun followCourse(url: String, name: String, channel: String, autoDownload: Boolean) {
-    val manifest = youtubeManifest() ?: return
-    viewModelScope.launch {
-      _studyMessage.value = "Following \"$name\"…"
-      val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        com.example.plugins.NewPipeYouTubeBridge.playlistItems(url, manifest, searchHttp)
-      }
-      val playlistName = "📚 $name".take(60)
-      libraryRepo.createPlaylist(playlistName)
-      kotlinx.coroutines.delay(150)
-      val pl = libraryRepo.playlists.first().lastOrNull { it.name == playlistName.trim() }
-      if (pl != null) {
-        items.forEach { libraryRepo.addToPlaylist(pl.id, it) }
-        if (com.example.study.StudyFeatures.isOn("binge")) libraryRepo.sortPlaylistByLecture(pl.id)
-      }
-      if (autoDownload && com.example.core.Features.DOWNLOADS) downloadPlaylist(playlistName, url, com.example.study.LectureOrder.sort(items) { it.title })
-      com.example.study.StudyPrefs.follow(com.example.study.FollowedCourse(name, url, channel, autoDownload, items.map { it.id }.toSet()))
-      _studyMessage.value = "Following \"$name\": ${items.size} lectures are in your Library" + if (autoDownload) ", new ones will download too" else ""
-    }
-  }
-
-  fun unfollowCourse(url: String) { com.example.study.StudyPrefs.unfollow(url) }
-
-  /** Looks for new lectures in followed courses and adds them to the Library (and downloads them if asked). */
-  suspend fun checkFollowedCourses() {
-    val manifest = youtubeManifest() ?: return
-    var added = 0
-    com.example.study.StudyPrefs.courses.value.forEach { c ->
-      val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        com.example.plugins.NewPipeYouTubeBridge.playlistItems(c.url, manifest, searchHttp)
-      }
-      if (items.isEmpty()) return@forEach
-      val fresh = items.filter { it.id !in c.knownIds }
-      if (fresh.isNotEmpty()) {
-        val playlistName = "📚 ${c.name}".take(60)
-        var pl = libraryRepo.playlists.first().lastOrNull { it.name == playlistName }
-        if (pl == null) {
-          libraryRepo.createPlaylist(playlistName)
-          kotlinx.coroutines.delay(150)
-          pl = libraryRepo.playlists.first().lastOrNull { it.name == playlistName }
-        }
-        pl?.let { p ->
-          fresh.forEach { libraryRepo.addToPlaylist(p.id, it) }
-          // New lectures go to their right place in the series.
-          if (com.example.study.StudyFeatures.isOn("binge")) libraryRepo.sortPlaylistByLecture(p.id)
-        }
-        if (c.autoDownload && com.example.core.Features.DOWNLOADS) fresh.forEach { downloadWithQuality(it, "Best") }
-        added += fresh.size
-      }
-      com.example.study.StudyPrefs.updateCourse(c.url, items.map { it.id }.toSet())
-    }
-    if (added > 0) _libraryStatusMessage.value = "$added new lecture" + (if (added == 1) "" else "s") + " from courses you follow"
-  }
-
   /** Download from a card or the ⋮ menu: the quality is asked first (best quality picked). */
   fun quickDownload(item: PlexoMediaItem) {
     com.example.ui.components.DownloadAsk.ask("Download", listOf(item)) { q -> downloadWithQuality(item, q) }
@@ -4241,13 +2906,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
     com.example.core.CrashReporter.trail("Opened a shared link")
     val extractedUrl =
       Regex("""https?://\S+""").find(rawTextOrUrl)?.value ?: rawTextOrUrl.trim()
-    // A Together room link (QR join or a shared invite): join the room straight away.
-    Regex("""[?&]room=(CIN-[A-Z0-9]{4,8})""").find(extractedUrl)?.groupValues?.get(1)?.let { code ->
-      together.join(code)
-      _openTogetherSheet.value = System.nanoTime()
-      _togetherNotice.value = "Joining room $code…"
-      return
-    }
     val matched = sandboxEngine.matchExternalLink(extractedUrl, pluginRepo.plugins.value)
     if (matched != null) {
       playQueueWithResume(listOf(matched), 0)
@@ -4259,7 +2917,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
     loadMoreRelatedJob?.cancel()
     detailsJob?.cancel()
     val immediateFeedFallback =
-      com.example.reco.Reco.upNext(item, _pluginFeedItems.value.shuffled()).take(10)
+      _pluginFeedItems.value.filter { it.id != item.id }.shuffled().take(10)
     if (immediateFeedFallback.isNotEmpty()) {
       playerManager.updateVideoDetails(
         relatedItems = immediateFeedFallback,
@@ -4273,7 +2931,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
         if (playerManager.uiState.value.currentItem?.id != item.id) return@launch
         // Drop other uploads of the same song and spread channels out, like YouTube's Up next.
         val combinedRelated =
-          com.example.reco.Reco.upNext(item, details.relatedItems.ifEmpty { immediateFeedFallback })
+          details.relatedItems.ifEmpty { immediateFeedFallback }.filter { it.id != item.id }.distinctBy { it.id }
         playerManager.updateVideoDetails(
           relatedItems = combinedRelated,
           comments = details.comments.ifEmpty { item.comments },
@@ -4300,9 +2958,9 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
               page = relatedPage,
               plugins = pluginRepo.plugins.value
             )
-          more = com.example.reco.Reco.upNext(current, more, existing)
+          more = more.filter { it.id != current.id && it.id !in existing.map { e -> e.id }.toSet() }
           if (more.isEmpty()) {
-            more = com.example.reco.Reco.upNext(current, _pluginFeedItems.value.shuffled(), existing).take(12)
+            more = _pluginFeedItems.value.filter { it.id != current.id }.shuffled().take(12)
           }
           playerManager.appendRelatedItems(more)
         } finally {
@@ -4333,7 +2991,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { appearanceRepo.setSponsorBlockEnabled(enabled) }
   }
 
-  fun toggleSmartRanking() = com.example.reco.Reco.setEnabled(!com.example.reco.Reco.enabled.value)
+  fun toggleSmartRanking() { _smartRankingEnabled.value = !_smartRankingEnabled.value }
 
   fun exportBackupToUri(uri: Uri) {
     viewModelScope.launch {
@@ -4349,7 +3007,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
           playlists = playlists.value,
           playlistEntries = allPlaylistEntries.value,
           notes = allNotes.value,
-          recommendations = runCatching { com.example.reco.Reco.exportJson() }.getOrDefault(""),
           bloom = runCatching { com.example.core.Bloom.exportJson() }.getOrDefault("")
         )
       PlexoBackupManager.writeBackupToUri(getApplication(), uri, payload)
@@ -4469,7 +3126,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
       PlexoBackupManager.readBackupFromUri(getApplication(), uri)
         .onSuccess { payload ->
           appearanceRepo.restoreSettings(payload.appearance.toAppearanceSettings())
-          if (payload.recommendations.isNotBlank()) com.example.reco.Reco.importJson(payload.recommendations, replace = true)
           if (payload.bloom.isNotBlank()) com.example.core.Bloom.importJson(payload.bloom)
           pluginRepo.mergePlugins(payload.plugins)
           libraryRepo.restoreBackupData(
@@ -4493,8 +3149,6 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
   // 1.1 Bloom: started last, after every property above is ready.
   init {
     com.example.core.Bloom.init(getApplication())
-    com.example.together.TogetherExtras.init(getApplication())
-    com.example.together.MovieNight.rescheduleAll(getApplication())
     watchRoomExtras()
     autoCleanWatchLater()
     kidsTimer()

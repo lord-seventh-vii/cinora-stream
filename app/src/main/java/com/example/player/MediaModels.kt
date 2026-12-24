@@ -71,7 +71,9 @@ data class PlexoMediaItem(
   /** Small frames shown above the seek bar while dragging. */
   val storyboard: Storyboard? = null,
   /** The video's description, as plain text. */
-  val description: String? = null
+  val description: String? = null,
+  /** Original page URL on the source site (kept after stream resolution for comments/related/chapters). */
+  val sourcePageUrl: String? = null
 )
 
 /** A grid of small frames in each page image; frame n shows the video at n * msPerFrame. */

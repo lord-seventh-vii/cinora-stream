@@ -371,7 +371,7 @@ fun LibraryHubScreen(
         }
         if (courseLists.isNotEmpty()) {
           item(key = "ov_study") {
-            Shelf("Study shelf", onSeeAll = { tab = LibTab.PLAYLISTS }) {
+            Shelf("Collections", onSeeAll = { tab = LibTab.PLAYLISTS }) {
               items(courseLists, key = { "st_" + it.id }) { pl ->
                 val its = playlistItems(pl)
                 PlaylistTile("🎓 " + pl.name, its.size, its.mapNotNull { it.thumbnailPath }, false) { openPlaylistId = pl.id }
@@ -712,26 +712,16 @@ private fun PlaylistDetail(
       item(key = "pd_series") {
         val doneCount = items.count { it.id in watched }
         val next = items.indexOfFirst { it.id !in watched }.let { if (it < 0) 0 else it }
-        val nextEp = com.example.study.Series.episodeOf(items[next].title)
-        val gaps = remember(items) { com.example.study.Series.gaps(items.map { it.title }) }
         PlexoSurfaceCard(cornerRadius = 20.dp, modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-              (if (isLecture) "🎓 " else "📚 ") + if (isLecture) "$doneCount of ${items.size} lectures done" else "$doneCount of ${items.size} episodes watched",
-              style = MaterialTheme.typography.titleSmall
-            )
+            Text("📚 $doneCount of ${items.size} watched", style = MaterialTheme.typography.titleSmall)
             androidx.compose.material3.LinearProgressIndicator(progress = { doneCount / items.size.toFloat() }, modifier = Modifier.fillMaxWidth())
             if (doneCount < items.size) {
               com.example.ui.kit.GlossButton(
-                "Continue " + (nextEp?.let { (if (isLecture) "Lecture " else "Ep ") + it.number } ?: "where you left off"),
+                "Continue where you left off",
                 { onPlayQueue(items, next) }, icon = Icons.Rounded.PlayArrow, arrows = true
               )
             }
-            if (gaps.isNotEmpty()) {
-              Text("Not found: " + gaps.take(8).joinToString(", ") + if (gaps.size > 8) " and ${gaps.size - 8} more" else "", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            }
-            Text("New episodes are added by themselves when the channel uploads them.", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-            com.example.ui.binge.BingeSeriesPanel(playlist.id, items)
           }
         }
       }
@@ -746,7 +736,6 @@ private fun PlaylistDetail(
     }
     items(order, key = { "pd_$it" }) { i ->
       val m = items[i]
-      val bingeDone by com.example.core.BingeBuddy.downloaded.collectAsState()
       val entry = entries.getOrNull(i)
       val isDragged = dragging == i
       Row(
@@ -764,14 +753,10 @@ private fun PlaylistDetail(
           VideoRow(
             thumb = m.thumbnailPath,
             title = m.title,
-            sub = (if (m.id in watched) "✓ Watched · " else "") + (if (seriesKind != null && m.id in bingeDone) "⬇ Downloaded · " else "") + m.creator,
+            sub = (if (m.id in watched) "✓ Watched · " else "") + m.creator,
             progress = null,
             onClick = { onPlayQueue(order.map { items[it] }, order.indexOf(i)) },
             menu = when {
-              entry != null && seriesKind != null -> listOf(
-                "Wrong video? Remove" to { com.example.core.BingeBuddy.actions?.removeWrong(playlist.id, m.id) ?: onRemoveEntry(entry.rowId) },
-                "Remove from series" to { onRemoveEntry(entry.rowId) }
-              )
               entry != null && !playlist.isSmart -> listOf("Remove from playlist" to { onRemoveEntry(entry.rowId) })
               else -> emptyList()
             }

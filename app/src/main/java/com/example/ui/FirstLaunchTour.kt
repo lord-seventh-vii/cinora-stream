@@ -99,8 +99,8 @@ private data class TourPage(val bg: Color, val ink: Color, val eyebrow: String, 
 
 private val pages =
   listOf(
-    TourPage(Color(0xFF07080D), Color.White, "WELCOME", "Meet Cinora.", "A smooth player up to 8K, downloads for offline viewing, and no ads."),
-    TourPage(Color(0xFFFFE6EE), Color(0xFF2A0F1C), "TOGETHER AND STUDY", "Watch together. Study smarter.", "Watch in sync with family and friends, with a walkie-talkie. Study mode finds real lectures for your class or exam. Both are in Settings."),
+    TourPage(Color(0xFF07080D), Color.White, "WELCOME", "Meet Cinora Stream.", "A smooth multi-source player up to 8K, downloads for offline viewing, and no ads."),
+    TourPage(Color(0xFF102A43), Color.White, "YOUR SOURCES", "Pick your sites.", "Toggle YouTube or any added site source in Settings. Your Home feed, search, comments, and recommendations come straight from what you turn on."),
     TourPage(Color(0xFFECE9FF), Color(0xFF16123A), "YOUR CHANNELS", "Bring your channels.", "Import your subscriptions in one tap. No sign-in needed.")
   )
 
@@ -383,9 +383,7 @@ private fun ImportScene(ink: Color, onPick: () -> Unit) {
     Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 26.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
   ) {
-    Text("What do you like to watch?", color = ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-    com.example.ui.reco.TopicChips(tint = Color(0xFF7C3AED))
-    Text("Optional. Change it any time in Settings → Recommendations.", color = ink.copy(alpha = 0.6f), fontSize = 12.sp)
+    Text("Bring your subscriptions", color = ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
     ImportButton("▶", Color(0xFFFF0033), "Import from YouTube", "Google Takeout: subscriptions.csv or the .zip", ink, onPick)
     ImportButton("⬇", Color(0xFF7C3AED), "Import from NewPipe", "Subscriptions → ⋮ → Export to a file (.json)", ink, onPick)
     Text(

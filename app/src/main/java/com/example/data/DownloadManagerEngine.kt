@@ -270,7 +270,7 @@ private constructor(
         // Storage guard: the phone is almost full, so wait instead of failing halfway.
         if (com.example.core.StorageGuard.low()) {
           if (com.example.core.StorageGuard.shouldWarn()) {
-            com.example.core.BingeNotify.show(context, 7204, "Downloads paused", "Your phone is almost out of storage. Free up some space and downloads carry on by themselves.")
+            android.util.Log.w("CinoraDownloads", "Downloads paused: storage is almost full.")
           }
           waitingForNet = true
           break
@@ -278,11 +278,6 @@ private constructor(
         // Smart downloads on mobile data stop at the daily limit, and continue on Wi-Fi.
         if (isSmart(next) && !isOnUnmeteredWifi() && SmartDownloads.mobileBudgetLeft(context) <= 0) {
           waitingForWifi = true
-          continue
-        }
-        // Binge Buddy "only while charging".
-        if (next.seriesKey?.startsWith("series:") == true && com.example.core.BingeBuddy.chargingOnly.value && !isCharging()) {
-          DownloadRetryJob.scheduleCharging(context)
           continue
         }
         if (next.wifiOnly && !isOnUnmeteredWifi()) {
@@ -1305,7 +1300,7 @@ private constructor(
   private val netRetries = ConcurrentHashMap<String, Int>()
 
   init {
-    com.example.core.BingeBuddy.init(context)
+    com.example.core.StorageGuard.init(context)
     // When the connection comes back while the app is open, continue at once.
     runCatching {
       val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

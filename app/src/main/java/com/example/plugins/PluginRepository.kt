@@ -13,45 +13,46 @@ import java.io.File
 
 class PluginRepository(context: Context) {
 
+  private val prefs = context.applicationContext.getSharedPreferences("cinora_sources", Context.MODE_PRIVATE)
   private val json = Json {
     ignoreUnknownKeys = true
     prettyPrint = true
   }
   private val storageFile = File(context.filesDir, "installed_plugins.json")
-  private val resetMarkerFile = File(context.filesDir, ".addons_reset_v2")
   private val seededMarkerFile = File(context.filesDir, ".yt_default_seeded")
   private val feedCacheFile = File(context.cacheDir, "plugin_feed_cache.json")
 
+  // Master toggle for showing/activating 18+-tagged user-installed sources.
+  private val _adultSourcesEnabled = MutableStateFlow(prefs.getBoolean("adult_sources_enabled", false))
+  val adultSourcesEnabled: StateFlow<Boolean> = _adultSourcesEnabled.asStateFlow()
+
   // Everything installed (what gets saved).
   private val allPlugins = MutableStateFlow<List<InstalledPlugin>>(emptyList())
+  val installedAll: StateFlow<List<InstalledPlugin>> = allPlugins.asStateFlow()
   private val _plugins = object {
     var value: List<InstalledPlugin>
       get() = allPlugins.value
       set(v) { allPlugins.value = v; _visible.value = gate(v) }
   }
-  // What the rest of the app sees: only YouTube while add-ons are switched off
-  // (not released yet, or paused by safe mode).
+  // What the feed, search, and chips see: respects safe mode and the 18+ source toggle.
   private val _visible = MutableStateFlow<List<InstalledPlugin>>(emptyList())
   val plugins: StateFlow<List<InstalledPlugin>> = _visible.asStateFlow()
 
-  private fun gate(list: List<InstalledPlugin>): List<InstalledPlugin> =
-    if (com.example.core.Features.ADDONS && !com.example.core.CorePrefs.addonsPaused.value) list
-    else list.filter { it.manifest.engineType == PluginEngineType.YOUTUBE }
+  private fun gate(list: List<InstalledPlugin>): List<InstalledPlugin> {
+    if (com.example.core.CorePrefs.addonsPaused.value) {
+      return list.filter { it.manifest.engineType == PluginEngineType.YOUTUBE }
+    }
+    return if (_adultSourcesEnabled.value) list else list.filterNot { it.manifest.isAdult }
+  }
 
-  /** Re-applies the add-on switch (e.g. after safe mode is turned off). */
+  fun setAdultSourcesEnabled(enabled: Boolean) {
+    _adultSourcesEnabled.value = enabled
+    prefs.edit().putBoolean("adult_sources_enabled", enabled).apply()
+    _visible.value = gate(allPlugins.value)
+  }
+
+  /** Re-applies the add-on/18+ gate (e.g. after safe mode is turned off). */
   fun refreshGate() { _visible.value = gate(allPlugins.value) }
-
-  private val removedBuiltInIds =
-    setOf(
-      "org.plexo.peertube.tilvids",
-      "org.plexo.peertube.makertube",
-      "org.plexo.peertube.diodezone",
-      "org.plexo.peertube.framatube",
-      "org.plexo.public.nasa",
-      "org.plexo.archive.cinema",
-      "org.plexo.archive.cartoons",
-      "org.plexo.public.wikimedia"
-    )
 
   suspend fun loadPlugins() {
     withContext(Dispatchers.IO) {
@@ -76,17 +77,9 @@ class PluginRepository(context: Context) {
         save(initial)
         runCatching { seededMarkerFile.createNewFile() }
       } else {
-        // Filter out removed built-in addons and ensure YouTube receives latest domains/capabilities
-        val resetMarker = resetMarkerFile
-        val firstRunOfThisVersion = !resetMarker.exists()
-        if (firstRunOfThisVersion) runCatching { resetMarker.createNewFile() }
+        // Keep all user-installed plugins (including JS/custom/18+ sources); drop only retired engines.
         val upgraded =
           parsed
-            .filter { !firstRunOfThisVersion || it.manifest.engineType == PluginEngineType.YOUTUBE }
-            .filterNot { it.manifest.id in removedBuiltInIds || it.manifest.id.startsWith("org.plexo.demo.") }
-            // Built-in adult add-ons were removed from the app; drop any that are still installed.
-            .filterNot { it.manifest.scriptAsset.isNotBlank() || it.manifest.categoryTag.startsWith("Adult") }
-            // Grayjay, Stremio and Nuvio support was removed.
             .filterNot {
               it.manifest.engineType == PluginEngineType.GRAYJAY ||
                 it.manifest.engineType == PluginEngineType.STREMIO ||

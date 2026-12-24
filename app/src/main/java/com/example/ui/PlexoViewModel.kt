@@ -263,7 +263,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
           val part = h.lastPositionMs.toDouble() / h.durationMs
           -ageDays + (if (part in 0.25..0.88) 1.0 else 0.0) + (if (h.durationMs >= 20 * 60_000L) 0.7 else 0.0)
         }
-        .distinctBy { h -> if (S.episodeOf(h.title) != null) "show:" + S.showName(h.title).lowercase() else h.mediaId }
+        .distinctBy { it.mediaId }
         .take(12)
         .toList()
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -1934,7 +1934,7 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
           playerManager.setBaseVolume(if (now) 0.7f else 1f)
           if (now) {
             if (playerUiState.value.sleepTimerRemainingMinutes <= 0) playerManager.setSleepTimerMinutes(30)
-            _togetherNotice.value = "🌙 Bedtime mode: warmer colours, softer sound and a 30-minute sleep timer"
+            _libraryStatusMessage.value = "🌙 Bedtime mode: warmer colours, softer sound and a 30-minute sleep timer"
           }
         }
         // A video started during Bedtime gets the sleep timer too.
@@ -3146,15 +3146,33 @@ class PlexoViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  private fun watchHighRes() {
+    viewModelScope.launch {
+      playerUiState.map { it.currentItem?.id }.distinctUntilChanged().collectLatest { id ->
+        if (id == null) return@collectLatest
+        val ready = kotlinx.coroutines.withTimeoutOrNull(20_000) {
+          while (playerUiState.value.currentItem?.qualities.isNullOrEmpty()) kotlinx.coroutines.delay(300)
+          true
+        } ?: return@collectLatest
+        if (!ready) return@collectLatest
+        kotlinx.coroutines.delay(1500)
+        val item = playerUiState.value.currentItem ?: return@collectLatest
+        if (item.id != id) return@collectLatest
+        val vid = youtubeIdOf(item) ?: return@collectLatest
+        val extras = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          runCatching { com.example.plugins.NewPipeYouTubeBridge.highResExtras(vid, searchHttp) }.getOrDefault(emptyList())
+        }
+        playerManager.addQualities(id, extras)
+      }
+    }
+  }
+
   // 1.1 Bloom: started last, after every property above is ready.
   init {
     com.example.core.Bloom.init(getApplication())
-    watchRoomExtras()
     autoCleanWatchLater()
     kidsTimer()
     watchRadio()
-    watchBinge()
-    checkNewEpisodes()
     bedtimeTicker()
   }
 }

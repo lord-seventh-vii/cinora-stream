@@ -66,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Coffee

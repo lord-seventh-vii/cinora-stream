@@ -356,7 +356,7 @@ fun HomeFeedScreen(
           com.example.ui.components.CuteLoader(Modifier.fillMaxWidth().padding(top = 48.dp, bottom = 48.dp))
         }
       }
-      if (filteredItems.isEmpty() && !loadingNow && !(onlyNoTopics && searchQuery.isBlank() && !chipActive)) {
+      if (filteredItems.isEmpty() && !loadingNow) {
         item(key = "home_empty", contentType = "empty") {
           PlexoSurfaceCard(
             cornerRadius = 24.dp,
@@ -376,7 +376,7 @@ fun HomeFeedScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                   text = if (searchQuery.isNotBlank()) "No matching results"
-                    else if (picksOn) "No " + com.example.ui.HomePicks.describe(moodNow, if (minutesOn) minutes else 0) + " found"
+                    else if (picksOn) "No " + com.example.ui.HomePicks.describe(null, if (minutesOn) minutes else 0) + " found"
                     else "Feed unavailable right now",
                   style = MaterialTheme.typography.titleMedium
                 )
